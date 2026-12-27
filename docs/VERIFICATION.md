@@ -65,7 +65,6 @@ rustc 1.100.1.
 | Check | Why |
 |---|---|
 | Real Sonos: groups, stereo pairs, interruption, measured start delay | only one successful tone has been reported |
-| WSL2 streaming, and any success with mirrored networking | needs a Windows PC; the README steps come from Microsoft's documentation |
 | Raspberry Pi 4: test suite, timing, CPU, memory | only the test tone has been reported from it. CI builds and tests on ARM64 Ubuntu, which says nothing about its timing, Raspberry Pi OS or real speakers |
 | Local audible output, microphone, Spotify account | no hardware or account, and no code yet |
 | Latency, CPU and memory targets | nothing real-time runs yet, so there is nothing meaningful to measure |

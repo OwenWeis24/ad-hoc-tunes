@@ -88,43 +88,6 @@ An empty search prints one line per network it tried:
 If the search keeps failing, `speakers <ip>` skips it, and one speaker lists all the
 others. The Sonos app shows an address under the system's "About" page.
 
-## Testing from WSL2 instead
-
-These steps follow Microsoft's
-[WSL networking page](https://learn.microsoft.com/en-us/windows/wsl/networking) and
-have not been tried on a real Windows machine yet.
-
-WSL's default NAT network hides it from the speaker. Listing by IP address should
-work there, but streaming should not. Mirrored networking needs Windows 11 22H2 or newer:
-
-1. In `%UserProfile%\.wslconfig` on Windows, add:
-
-   ```ini
-   [wsl2]
-   networkingMode=mirrored
-   ```
-
-2. In PowerShell as administrator, allow the two ports into WSL, then restart it.
-   `wsl --shutdown` closes everything running in WSL.
-
-   ```powershell
-   New-NetFirewallHyperVRule -Name AdHocTunesTcp -DisplayName "ad-hoc-tunes stream" -Direction Inbound -VMCreatorId '{40E0AC32-46A5-438A-A0B2-2B479E8F2E90}' -Protocol TCP -LocalPorts 5901
-   New-NetFirewallHyperVRule -Name AdHocTunesUdp -DisplayName "ad-hoc-tunes search" -Direction Inbound -VMCreatorId '{40E0AC32-46A5-438A-A0B2-2B479E8F2E90}' -Protocol UDP -LocalPorts 5901
-   wsl --shutdown
-   ```
-
-3. In WSL, `wslinfo --networking-mode` should print `mirrored`, and `ip -4 addr`
-   should show the PC's own LAN address.
-
-To undo: remove the line from `.wslconfig` and run
-`Remove-NetFirewallHyperVRule -Name AdHocTunesTcp` and the same for `AdHocTunesUdp`.
-
-A search that lists only a `172.16.x.x` to `172.31.x.x` address means WSL is still on
-NAT. People report mixed results with multicast in mirrored mode
-([discussion](https://github.com/microsoft/WSL/discussions/10614)), and one found that
-other Windows firewall policy overrode the WSL setting.
-`Get-NetFirewallHyperVRule -Name AdHocTunes*` shows whether the two rules exist.
-
 ## Verify
 
 ```sh
