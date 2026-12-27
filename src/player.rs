@@ -18,7 +18,7 @@ use crate::cast::{Cast, Failure, Resource, Timing};
 use crate::control::{Command, Control, Desired, Effect, Event, EventKind, Observed, Playback};
 use crate::domain::{Destination, Route, SessionId, Source, Udn};
 use crate::media::{self, Track};
-use crate::stream::{Delivery, TransportState, WAV_HEADER_BYTES, wav_header};
+use crate::stream::{Delivery, Kind, TransportState, WAV_HEADER_BYTES, wav_header};
 
 /// Going back later than this into a track restarts it instead.
 const RESTART_AFTER: Duration = Duration::from_secs(3);
@@ -405,6 +405,7 @@ fn resource(track: &Track, from: Duration, report: Arc<Mutex<Report>>) -> Resour
     let gap = u128::from(rate.hz()) * TOLERATED_GAP.as_millis() / 1000;
     let track = track.clone();
     Resource {
+        kind: Kind::Stored,
         bytes: WAV_HEADER_BYTES as u64 + frames * Frame::S16LE_BYTES as u64,
         duration: Duration::from_secs_f64(frames as f64 / f64::from(rate.hz())),
         body: Box::new(move |start, out| {

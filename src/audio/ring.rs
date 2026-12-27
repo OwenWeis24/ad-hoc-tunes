@@ -33,6 +33,20 @@ impl FrameReader {
         read.len()
     }
 
+    /// How many frames are queued now.
+    pub fn queued(&self) -> usize {
+        self.0.slots()
+    }
+
+    /// Drops up to `count` of the oldest frames and returns how many there were.
+    pub fn skip(&mut self, count: usize) -> usize {
+        let count = count.min(self.queued());
+        self.0.read_chunk(count).map_or(0, |chunk| {
+            chunk.commit_all();
+            count
+        })
+    }
+
     /// Fills all of `out`, padding an underrun with silence. Returns the number
     /// of padded frames so that an underrun is always visible to the caller.
     #[must_use = "a non-zero result is an underrun"]
@@ -85,6 +99,17 @@ mod tests {
         assert_eq!(reader.read_or_silence(&mut out), 3);
         assert_eq!(out[..2], [frame(1), frame(2)]);
         assert_eq!(out[2..], [Frame::SILENCE; 3]);
+    }
+
+    #[test]
+    fn skipping_drops_the_oldest_frames_only() {
+        let (mut writer, mut reader) = ring(4);
+        assert_eq!(writer.write(&[1, 2, 3, 4].map(frame)), 4);
+        assert_eq!((reader.skip(3), reader.queued()), (3, 1));
+        let mut out = [Frame::SILENCE; 2];
+        assert_eq!(reader.read(&mut out), 1);
+        assert_eq!(out[0], frame(4));
+        assert_eq!(reader.skip(9), 0);
     }
 
     #[test]

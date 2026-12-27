@@ -10,13 +10,15 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
 
-use ad_hoc_tunes::cast::Timing;
+use ad_hoc_tunes::capture;
+use ad_hoc_tunes::cast::{Failure, Timing};
 use ad_hoc_tunes::discovery::Search;
 use ad_hoc_tunes::domain::SampleRate;
 use ad_hoc_tunes::media::collect;
 use ad_hoc_tunes::player::{Input, Notice, Player};
 use ad_hoc_tunes::sonos::{CONTROL_PORT, Household, Report, Speaker, find, household};
 use ad_hoc_tunes::stream::Delivery;
+use ad_hoc_tunes::system_stream::{self, Target, stream_system};
 use ad_hoc_tunes::test_tone::write_test_tone;
 use ad_hoc_tunes::tone_stream::stream_tone;
 
@@ -29,6 +31,10 @@ usage:
       Plays music files on one speaker: MP3, FLAC, WAV, Ogg Vorbis, Opus and
       M4A (AAC-LC or ALAC). A folder stands for all the music inside it. While
       it plays, type a command and press Enter; `?` lists the commands.
+  ad-hoc-tunes stream-system <name-or-ip> [--port <port>] [--buffer <ms>]
+      Plays everything this computer plays on one speaker, until you quit. The
+      speaker runs behind the computer by at least the buffer (0 to 5000
+      milliseconds, default 500). Raise it if the sound breaks up.
   ad-hoc-tunes stream-tone <name-or-ip> [seconds] [--port <port>]
       Plays a 440 Hz test tone on one speaker (3 to 600 seconds, default 10).
       This replaces what the speaker is playing and does not change its volume.
@@ -36,7 +42,7 @@ usage:
   ad-hoc-tunes test-tone <new-file.wav> [seconds]
       Writes the same tone to a file.
 
-Spotify, capture and the terminal interface are not built yet.";
+Spotify and the terminal interface are not built yet.";
 
 const CONTROLS: &str = "  p        pause or resume
   n        next track
@@ -45,6 +51,12 @@ const CONTROLS: &str = "  p        pause or resume
   1:30     go to that time
   Enter    show the position
   q        stop and quit";
+
+const LIVE_CONTROLS: &str = "  p      pause or resume
+  Enter  show the state
+  q      stop and quit";
+/// PipeWire's usual rate, and one that Sonos accepts.
+const LIVE_RATE: u32 = 48_000;
 
 const TONE_HZ: f64 = 440.0;
 /// One number for both directions a firewall must allow: search replies (UDP)
@@ -75,6 +87,10 @@ fn main() -> ExitCode {
         },
         (_, Some(["stream-tone", speaker, options @ ..])) => match parse_options(options) {
             Some((seconds, port)) => play_tone(speaker, seconds, port),
+            None => return usage_error(),
+        },
+        (_, Some(["stream-system", speaker, options @ ..])) => match parse_live(options) {
+            Some((port, buffer)) => play_system(speaker, port, buffer),
             None => return usage_error(),
         },
         ([command, speaker, rest @ ..], _) if command == "play" => {
@@ -117,6 +133,29 @@ fn parse_options(options: &[&str]) -> Option<(u32, u16)> {
 
 fn parse_port(text: &str) -> Option<u16> {
     text.parse().ok().filter(|port| *port != 0)
+}
+
+fn parse_live(options: &[&str]) -> Option<(u16, Duration)> {
+    let (mut port, mut buffer) = (PORT, 500);
+    let (pairs, rest) = options.as_chunks();
+    for [name, value] in pairs {
+        match *name {
+            "--port" => port = parse_port(value)?,
+            "--buffer" => buffer = value.parse().ok().filter(|ms| *ms <= 5000)?,
+            _ => return None,
+        }
+    }
+    rest.is_empty()
+        .then_some((port, Duration::from_millis(buffer)))
+}
+
+fn parse_live_input(line: &str) -> Option<system_stream::Input> {
+    match line.trim() {
+        "" => Some(system_stream::Input::Status),
+        "p" => Some(system_stream::Input::PauseOrResume),
+        "q" => Some(system_stream::Input::Quit),
+        _ => None,
+    }
 }
 
 fn parse_music(arguments: &[OsString]) -> Option<(u16, Vec<PathBuf>)> {
@@ -294,6 +333,73 @@ fn coordinator_of(wanted: &str) -> Result<Speaker, Box<dyn Error>> {
     Ok(coordinator.clone())
 }
 
+/// Reads commands from the terminal until it is closed.
+fn typed<T: Copy + Send + 'static>(
+    parse: fn(&str) -> Option<T>,
+    help: &'static str,
+) -> mpsc::Receiver<T> {
+    let (sender, input) = mpsc::channel();
+    thread::spawn(move || {
+        for line in io::stdin().lines().map_while(Result::ok) {
+            match parse(&line) {
+                Some(input) if sender.send(input).is_ok() => {}
+                Some(_) => return,
+                None => println!("{help}"),
+            }
+        }
+    });
+    input
+}
+
+fn play_system(wanted: &str, port: u16, buffer: Duration) -> Outcome {
+    // Without a sound service there is no point in looking for the speaker.
+    let service = capture::service()?;
+    let coordinator = coordinator_of(wanted)?;
+    println!("Type a command and press Enter:\n{LIVE_CONTROLS}");
+    let target = Target {
+        coordinator: coordinator.address,
+        port,
+        rate: SampleRate::new(LIVE_RATE).ok_or("no sample rate")?,
+        buffer,
+        timing: Timing::default(),
+    };
+    let input = typed(parse_live_input, LIVE_CONTROLS);
+    Ok(stream_system(&service, target, &input, |notice| {
+        show_live(&notice)
+    })?)
+}
+
+fn show_live(notice: &system_stream::Notice) {
+    use system_stream::Notice;
+    match notice {
+        Notice::Output(name) => println!("Sending what plays on {name}."),
+        Notice::Playing => println!("  The speaker is playing."),
+        Notice::Paused => println!("  Paused."),
+        Notice::Stopped(Failure::StoppedEarly) => {
+            println!("  The speaker stopped. Type p to start again.");
+        }
+        Notice::Stopped(failure) => {
+            eprintln!("  Stopped: {failure}. Type p to start again.");
+        }
+        Notice::Status(status) => {
+            println!(
+                "  {}. {} Lost to a slow network: {:.1} s.",
+                if status.streaming {
+                    "Streaming"
+                } else {
+                    "Not streaming"
+                },
+                if status.heard {
+                    "The computer is playing sound."
+                } else {
+                    "The computer has been silent since the last check."
+                },
+                status.lost.as_secs_f64(),
+            );
+        }
+    }
+}
+
 fn play_music(wanted: &str, port: u16, paths: &[PathBuf]) -> Outcome {
     let (files, failures) = collect(paths);
     for (path, error) in failures {
@@ -306,16 +412,7 @@ fn play_music(wanted: &str, port: u16, paths: &[PathBuf]) -> Outcome {
     let total = files.len();
     println!("Type a command and press Enter:\n{CONTROLS}");
 
-    let (sender, input) = mpsc::channel();
-    thread::spawn(move || {
-        for line in io::stdin().lines().map_while(Result::ok) {
-            match parse_input(&line) {
-                Some(input) if sender.send(input).is_ok() => {}
-                Some(_) => return,
-                None => println!("{CONTROLS}"),
-            }
-        }
-    });
+    let input = typed(parse_input, CONTROLS);
     let player = Player::new(
         files,
         coordinator.udn,
@@ -398,6 +495,21 @@ fn play_tone(wanted: &str, seconds: u32, port: u16) -> Outcome {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn live_options() {
+        let ms = Duration::from_millis;
+        for (options, expected) in [
+            (&[][..], Some((5901, ms(500)))),
+            (&["--buffer", "0"], Some((5901, ms(0)))),
+            (&["--buffer", "2000", "--port", "7"], Some((7, ms(2000)))),
+            (&["--buffer", "5001"], None),
+            (&["--buffer"], None),
+            (&["2000"], None),
+        ] {
+            assert_eq!(parse_live(options), expected, "{options:?}");
+        }
+    }
 
     #[test]
     fn typed_commands() {

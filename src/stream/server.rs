@@ -13,12 +13,25 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(2);
 /// How often a blocked write looks at the stop flag.
 const TICK: Duration = Duration::from_millis(100);
 
-/// Writes the resource from the given byte to its end. Every call must produce
-/// the same bytes for the same position.
+/// The send buffer for live audio. The kernel would otherwise let it grow to
+/// megabytes, and after a network fault all of that would play late. The kernel
+/// doubles this number and charges its own overhead to it.
+const LIVE_SEND_BUFFER: usize = 32 * 1024;
+
+/// Writes the resource from the given byte to its end. For stored audio, every
+/// call must produce the same bytes for the same position. For live audio the
+/// position is always 0.
 pub type WriteBody = dyn Fn(u64, &mut dyn Write) -> io::Result<()> + Send + Sync;
 
-/// Serves one WAV resource of known length to one receiver, whole or from any
-/// byte on, as a speaker may ask after a pause. The receiver sets
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    /// Any part can be sent again, as a speaker may ask after a pause.
+    Stored,
+    /// Every request gets a new stream that begins now.
+    Live,
+}
+
+/// Serves one WAV resource of known length to one receiver. The receiver sets
 /// the pace: a full socket blocks only its own connection thread. Dropping the
 /// server ends every connection.
 pub struct StreamServer {
@@ -31,6 +44,7 @@ struct Shared {
     path: String,
     receiver: Ipv4Addr,
     length: u64,
+    kind: Kind,
     body: Box<WriteBody>,
     stop: AtomicBool,
     clients: AtomicUsize,
@@ -46,6 +60,7 @@ impl StreamServer {
         address: SocketAddrV4,
         receiver: Ipv4Addr,
         length: u64,
+        kind: Kind,
         body: Box<WriteBody>,
     ) -> io::Result<Self> {
         let listener = TcpListener::bind(address)?;
@@ -54,6 +69,7 @@ impl StreamServer {
             path: format!("/stream/{:016x}.wav", RandomState::new().hash_one(address)),
             receiver,
             length,
+            kind,
             body,
             stop: AtomicBool::new(false),
             clients: AtomicUsize::new(0),
@@ -148,6 +164,9 @@ fn accept(listener: &TcpListener, shared: &Shared) {
 fn serve(socket: &TcpStream, shared: &Shared) -> io::Result<()> {
     socket.set_read_timeout(Some(REQUEST_TIMEOUT))?;
     socket.set_write_timeout(Some(TICK))?;
+    if shared.kind == Kind::Live {
+        socket2::SockRef::from(socket).set_send_buffer_size(LIVE_SEND_BUFFER)?;
+    }
     let request = read_request(socket)?;
     let mut words = request.split(' ');
     let (method, path) = (words.next(), words.next());
@@ -157,6 +176,7 @@ fn serve(socket: &TcpStream, shared: &Shared) -> io::Result<()> {
     let (status, range) = match (method, path) {
         (_, Some(path)) if path != shared.path => ("404 Not Found", None),
         (Some("GET" | "HEAD"), Some(_)) => match requested_range(&request, length) {
+            _ if shared.kind == Kind::Live => ("200 OK", Some(0..length)),
             None => ("200 OK", Some(0..length)),
             Some(Some(range)) => ("206 Partial Content", Some(range)),
             Some(None) => ("416 Range Not Satisfiable", None),
@@ -166,8 +186,12 @@ fn serve(socket: &TcpStream, shared: &Shared) -> io::Result<()> {
     let mut head = format!("HTTP/1.1 {status}\r\nConnection: close\r\n");
     match &range {
         Some(range) => {
+            let ranges = match shared.kind {
+                Kind::Stored => "bytes",
+                Kind::Live => "none",
+            };
             head += &format!(
-                "Content-Type: audio/wav\r\nAccept-Ranges: bytes\r\nContent-Length: {}\r\n",
+                "Content-Type: audio/wav\r\nAccept-Ranges: {ranges}\r\nContent-Length: {}\r\n",
                 range.end - range.start
             );
             if status.starts_with("206") {
@@ -341,7 +365,14 @@ mod tests {
             out.write_all(&bytes)
         };
         let address = SocketAddrV4::new(HERE, 0);
-        StreamServer::start(address, receiver, length as u64, Box::new(body)).unwrap()
+        StreamServer::start(
+            address,
+            receiver,
+            length as u64,
+            Kind::Stored,
+            Box::new(body),
+        )
+        .unwrap()
     }
 
     fn ask(server: &StreamServer, request: &str) -> String {
@@ -403,10 +434,28 @@ mod tests {
     }
 
     #[test]
+    fn a_live_stream_starts_over_whatever_range_is_asked() {
+        let body = |from: u64, out: &mut dyn Write| {
+            assert_eq!(from, 0);
+            out.write_all(b"now")
+        };
+        let address = SocketAddrV4::new(HERE, 0);
+        let server = StreamServer::start(address, HERE, 3, Kind::Live, Box::new(body)).unwrap();
+        let path = &server.shared.path;
+        let got = ask(
+            &server,
+            &format!("GET {path} HTTP/1.1\r\nRange: bytes=2-\r\n\r\n"),
+        );
+        assert!(got.starts_with("HTTP/1.1 200") && got.ends_with("\r\n\r\nnow"));
+        assert!(got.contains("Accept-Ranges: none"));
+    }
+
+    #[test]
     fn a_body_that_ends_too_soon_is_not_complete() {
         let body = |_, out: &mut dyn Write| out.write_all(b"short");
         let address = SocketAddrV4::new(HERE, 0);
-        let server = StreamServer::start(address, HERE, 1000, Box::new(body)).unwrap();
+        let server =
+            StreamServer::start(address, HERE, 1000, Kind::Stored, Box::new(body)).unwrap();
         let path = &server.shared.path;
         assert!(ask(&server, &format!("GET {path} HTTP/1.1\r\n\r\n")).ends_with("short"));
         assert!(!server.completed());

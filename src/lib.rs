@@ -1,4 +1,5 @@
 pub mod audio;
+pub mod capture;
 pub mod cast;
 pub mod control;
 pub mod discovery;
@@ -7,5 +8,6 @@ pub mod media;
 pub mod player;
 pub mod sonos;
 pub mod stream;
+pub mod system_stream;
 pub mod test_tone;
 pub mod tone_stream;

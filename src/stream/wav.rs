@@ -20,6 +20,11 @@ impl fmt::Display for TooLongForWav {
 
 impl std::error::Error for TooLongForWav {}
 
+/// The most frames that one WAV resource can hold: over 6 hours at 48 kHz.
+pub const fn longest_wav() -> u64 {
+    ((u32::MAX - RIFF_OVERHEAD) / FRAME_BYTES as u32) as u64
+}
+
 /// Header for exactly `frames` frames of 16-bit stereo PCM.
 pub fn wav_header(rate: SampleRate, frames: u64) -> Result<[u8; WAV_HEADER_BYTES], TooLongForWav> {
     let data = frames
@@ -62,7 +67,7 @@ mod tests {
 
     #[test]
     fn size_limit_is_exact() {
-        let max = u64::from((u32::MAX - RIFF_OVERHEAD) / u32::from(FRAME_BYTES));
+        let max = longest_wav();
         assert!(wav_header(SampleRate::CD, max).is_ok());
         assert_eq!(wav_header(SampleRate::CD, max + 1), Err(TooLongForWav));
         assert_eq!(wav_header(SampleRate::CD, u64::MAX), Err(TooLongForWav));

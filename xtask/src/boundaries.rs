@@ -67,6 +67,11 @@ const LAYERS: &[Layer] = &[
         forbidden: &["std::net", "println!"],
     },
     Layer {
+        name: "capture",
+        may_use: &["capture", "audio", "domain"],
+        forbidden: &["std::net", "println!"],
+    },
+    Layer {
         name: "cast",
         may_use: &["cast", "sonos", "stream"],
         forbidden: &["println!"],
@@ -75,6 +80,18 @@ const LAYERS: &[Layer] = &[
         name: "player",
         may_use: &[
             "player", "cast", "control", "media", "stream", "audio", "domain",
+        ],
+        forbidden: &["println!"],
+    },
+    Layer {
+        name: "system_stream",
+        may_use: &[
+            "system_stream",
+            "capture",
+            "cast",
+            "stream",
+            "audio",
+            "domain",
         ],
         forbidden: &["println!"],
     },

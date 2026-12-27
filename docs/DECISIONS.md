@@ -25,7 +25,7 @@ is a wait-free single-producer, single-consumer ring. Writing our own would need
 Versions current when checked: ratatui 0.30.2, cpal 0.18.2, symphonia 0.6.1,
 pipewire 0.10.1, librespot 0.8.0, tokio 1.55.0. They are recorded here, not
 added to `Cargo.toml`, because unused dependencies cost build time and audit work.
-cpal and pipewire will need the ALSA and PipeWire system libraries.
+cpal will need the ALSA system library. Decision 12 replaces the plan to use `pipewire`.
 
 ## 5. Reference projects
 
@@ -114,6 +114,29 @@ That needs a real speaker to try and is not done.
 
 `play` reads lines from standard input. Single keys would need a terminal library, which
 arrives with the interface that will replace this. Lines also make it easy to test and script.
+
+## 12. System sound through PulseAudio's protocol
+
+| Option | Why or why not |
+|---|---|
+| `pulseaudio` 0.3.2 | Chosen. Pure Rust, no system library, and one path for PipeWire and PulseAudio. Only its message formats are used, not its async client |
+| `pipewire` 0.10.1 | Binds the C library, needs its headers to build, and leaves out PulseAudio systems |
+| `pipewire-native` 0.2.0 | Pure Rust, but PipeWire only and very new |
+| `cpal` 0.18.2 | Binds ALSA, and choosing an output's monitor is awkward |
+
+It adds 18 packages to `Cargo.lock` with `socket2`, all MIT or Apache-2.0, because the crate always includes its
+async client. Writing the few messages ourselves would avoid them, at the price of
+maintaining a protocol against two servers.
+
+`socket2` 0.6.7 is there for one call: the size of the send buffer, which `std` cannot set.
+
+Live audio is a WAV of the greatest possible length with a normal `Content-Length`, because
+that is closest to what has worked on the Director's Sonos. SWYH-RS offers this and also
+chunked transfer, and its users report success with both. If a real speaker rejects ours,
+chunked transfer is the next thing to try.
+
+The half-second default buffer is the value one SWYH-RS user reports as free of stutter
+([wiki](https://github.com/dheijl/swyh-rs/wiki)). It has not been tuned on real hardware.
 
 ## Open: native Spotify playback
 

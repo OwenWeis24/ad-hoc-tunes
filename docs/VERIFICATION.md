@@ -7,18 +7,45 @@
 | Synthetic PCM through ring and encoder to WAV | implemented, verified |
 | Playback state machine and queue | implemented, verified against a model; drives `play` |
 | Local files: MP3, FLAC, WAV, Ogg Vorbis, Opus, AAC-LC, ALAC | implemented, verified on encoded files of a known signal |
-| Files streamed to a Sonos group; pause, resume, skip, seek | implemented, verified against a simulated speaker only |
+| Files streamed to a Sonos group; pause, resume, skip, seek | implemented, verified against a simulated speaker; playing and a pause of several minutes worked on a real Sonos |
+| System sound to a Sonos group | implemented, verified from real PipeWire and PulseAudio into the ring, and from a simulated service to a simulated speaker; not tried on a real Sonos |
 | Sonos search, listing by typed IP, choice by name or IP | implemented, verified against a simulated speaker |
 | Test tone streamed to a Sonos group | implemented, verified against a simulated speaker; heard on a real Sonos from a Raspberry Pi 4 |
-| Generic UPnP renderers, live streams, reconnection, gapless playback, volume readback | not implemented |
-| Local output, system capture | not implemented |
+| Generic UPnP renderers, gapless playback, volume readback | not implemented |
+| Local output | not implemented |
 | Spotify | not implemented; native playback may be blocked, see DECISIONS.md |
 | Terminal interface, spectrum, artwork | not implemented |
 
+## Evidence for system sound, 2026-12-27
+
+Environment: macOS on Apple silicon for the simulated tests; Ubuntu 24.04 x86_64 CI
+runners for the real sound services, with outputs that have no hardware
+([run 52064148881](https://github.com/OwenWeis24/ad-hoc-tunes/actions/runs/52064148881)).
+
+| Check | Result |
+|---|---|
+| One second played by `paplay` and recorded, PipeWire 1.0.5 | PASS: every sample identical |
+| The same, PulseAudio 16.1 | PASS after the first 20 ms, which are missing when sound follows silence. The likely cause is that PulseAudio's monitor does not repeat what it had already passed on as silence |
+| Changing the default output, both services | PASS: followed at once |
+| A muted output without hardware, both services | recorded as silence, so muting is no way to hear only the Sonos |
+| Recording and encoding 10 s, unoptimised test build | under 0.1 s of processor time; nothing dropped |
+| Simulated service to simulated speaker | PASS: no sample missing after the first |
+| Pause here, pause and stop from the app, service restart, service gone, other music started | PASS, `tests/system_stream.rs` |
+| Release binary, macOS ARM64 | 3,162,920 bytes stripped |
+
+The delay between the computer and a real speaker is not known. By design it is at least
+the buffer, half a second by default.
+
+CI repeats the real-service checks on every push. To run them on a throwaway machine
+(they add outputs): `cargo test --test system_stream -- --ignored --nocapture`.
+
 ## Evidence for playing files, 2026-12-26
 
+**On real hardware, 2026-12-27:** the Director reported that pausing for a few minutes
+"worked fine". The machine, file, speaker model and output were not recorded.
+
 Environment: macOS on Apple silicon, rustc 1.100.1, and the CI runners named below.
-The simulated speaker plays at eight times normal speed. Nothing here shows how a real
+The simulated speaker plays at eight times normal speed. The table does not show how a real
 Sonos pauses, resumes or reports its position.
 
 | Check | Result |
@@ -98,11 +125,13 @@ rustc 1.100.1.
 
 | Check | Why |
 |---|---|
-| Real Sonos: playing files, pause (also for several minutes), resume, seek, position, track changes, 48 kHz | only the Director uses real speakers; not tried yet |
+| Real Sonos: system sound: start, delay, stutter, long runs, 48 kHz, pause from the app | only the Director uses real speakers; not tried yet |
+| Real Sonos: seek, position, track changes while playing files | not reported yet |
 | Real Sonos: groups, stereo pairs, interruption, measured start delay | only one successful tone has been reported |
 | Raspberry Pi 4: test suite, timing, CPU, memory | only the test tone has been reported from it. CI builds and tests on ARM64 Ubuntu, which says nothing about its timing, Raspberry Pi OS or real speakers |
+| System sound with real sound hardware and its volume control | CI runners have none |
 | Local audible output, microphone, Spotify account | no hardware or account, and no code yet |
-| Latency, CPU and memory targets | nothing real-time runs yet, so there is nothing meaningful to measure |
+| Latency, CPU and memory targets | only the recording cost above is measured; the rest needs real hardware |
 
 ## ARM64 under emulation
 

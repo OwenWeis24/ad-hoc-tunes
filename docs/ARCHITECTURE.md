@@ -9,12 +9,14 @@ One package (library plus a thin binary) and one development tool, `xtask`.
 | `domain` | Sources, destinations, valid routes, session numbers, sample rate | nothing |
 | `audio` | Stereo frames, the bounded ring, rate reduction, signal generation | `domain` |
 | `control` | Playback state and queue order; turns commands and events into effects | `domain` |
-| `stream` | WAV framing, the HTTP server, evidence that a receiver is taking the stream | `audio`, `domain` |
+| `stream` | WAV framing, the HTTP server, pacing of live audio, evidence that a receiver is taking the stream | `audio`, `domain` |
 | `discovery` | SSDP search; yields addresses only | nothing |
 | `sonos` | Players, groups, SOAP transport control | `discovery`, `stream`, `domain` |
 | `media` | Finding files, tags, decoding from any position | `audio`, `domain` |
-| `cast` | One finite stream on one Sonos group: start, pause, resume, evidence, clean stop | `sonos`, `stream` |
+| `capture` | Recording the default output from PipeWire or PulseAudio into the ring | `audio`, `domain` |
+| `cast` | One stream on one Sonos group: start, pause, resume, evidence, clean stop | `sonos`, `stream` |
 | `player` | Runs `control` for local files: executes its effects, polls, reports | `cast`, `control`, `media`, `stream`, `audio`, `domain` |
+| `system_stream` | Connects `capture` to `cast`; pause, status, restarts | `capture`, `cast`, `stream`, `audio`, `domain` |
 | `tone_stream` | The network slice behind `stream-tone` | `cast`, `stream`, `test_tone`, `audio`, `domain` |
 | `test_tone` | The end-to-end slice behind `test-tone` | `stream`, `audio`, `domain` |
 | `main` | Arguments and exit codes | all |
@@ -30,9 +32,10 @@ mistakes rather than determined evasion.
 today:    Tone -> FrameWriter -> [bounded ring] -> FrameReader -> s16le -> WAV file
                                                                          -> HTTP -> Sonos
           file -> decoder -> [rate reduction] -> s16le -> HTTP -> Sonos
+          sound service -> capture thread -> [bounded ring] -> pacing -> s16le -> HTTP -> Sonos
           typed commands -> Control -> effects -> Player -> Cast -> events -> Control
 
-planned:  Spotify / files / capture -> ring -> device callback
+planned:  Spotify / files -> ring -> device callback
                                             -> HTTP stream -> Sonos / UPnP
           commands -> Control -> effects -> engines -> events -> Control
 ```
@@ -54,8 +57,7 @@ taken from a device's URLs; the paths are Sonos's fixed ones.
 The HTTP server serves one random path to the coordinator's IP address only, and
 refuses the rest. It answers byte ranges, which Sonos may use after a pause. The
 receiver sets the pace: when it stops reading, only its own connection thread blocks.
-That suits finite audio. A live source will need the bounded ring in front and a rule
-for a receiver that falls behind.
+For live audio the clock sets the pace instead; see "Playing system sound".
 
 ## Playing files
 
@@ -78,6 +80,36 @@ seen by polling and adopted. One thread owns the queue and all speaker commands,
 effects cannot overlap; a speaker that does not answer delays input by up to 3 seconds
 per request.
 
+## Playing system sound
+
+PipeWire and PulseAudio both accept PulseAudio's protocol on a local socket and offer a
+monitor of every output. The capture thread asks for the default one as 48 kHz stereo and
+writes it to the ring. It never waits: what does not fit is dropped and counted. A change
+of default output, or a service that restarts within 10 seconds, only means a new connection.
+
+The connection thread takes audio from the ring and holds the delay steady:
+
+| Situation | What happens |
+|---|---|
+| The speaker connects | The buffer's length of silence is sent at once, then what plays from now on |
+| Nothing arrives for 200 ms | Silence takes its place, at normal speed, so that the speaker keeps going |
+| The speaker or network was slow | Audio beyond the buffer plus 250 ms is dropped, oldest first, and counted |
+| The speaker asks again, with any range | It gets a new stream; the older connection ends |
+
+The WAV states the longest length that the format allows, 6.2 hours at 48 kHz. When it is full,
+a new stream begins after a short gap. The kernel's send buffer is kept small for live
+audio, because everything in it adds to the delay after a network fault.
+
+Pausing stops the speaker and resuming starts a new stream. If the Sonos app resumes a
+paused stream, it is also replaced, because what the speaker still holds is old.
+
+The computer's clock and the speaker's differ slightly, and nothing corrects for it. A
+speaker that runs fast slowly uses up the buffer and then pauses briefly to refill; at a
+typical 50 millionths that takes about 3 hours for half a second.
+
+`system_stream` does not use `Control`: there is no queue or position to manage. They come
+together when the interface needs to switch between sources.
+
 ## Invariants
 
 | Invariant | Held by |
@@ -96,6 +128,8 @@ per request.
 | A stream that is given up is stopped on the speaker | `Cast`'s `Drop`; not on Ctrl-C |
 | 16-bit audio reaches the network unchanged | `Frame::to_s16le` test over all values; byte comparison in `tests/player.rs` |
 | Any position decodes to the same audio as playing up to it | `tests/media.rs` for every format; Opus within 16-bit rounding |
+| Live audio is never late by more than the buffer, 250 ms and what the speaker and socket hold | `LiveSource::write`; tests with a slow receiver |
+| Silence never hides a broken sound service | `Capture::failure` ends the stream after 10 s |
 | Silence never hides a broken file | at most 2 s in a row for undecodable audio, always counted and reported |
 | A crash inside a decoder ends only that track | `guarded` in `media` |
 | A search never needs a chosen player | `find` takes none; test in `tests/speakers.rs` |
@@ -114,7 +148,7 @@ Each new module needs a rule in `xtask/src/boundaries.rs`.
 
 | Milestone | Modules to add |
 |---|---|
-| 2 Network output, remaining | generic UPnP renderers (device descriptions), live streams, reconnection, gapless playback, volume and mute readback |
-| 3 Local playback, capture | `output` (devices), `capture` (PipeWire), `config` |
+| 2 Network output, remaining | generic UPnP renderers (device descriptions), gapless playback, volume and mute readback |
+| 3 Local playback | `output` (devices), `config` |
 | 4 Spotify | `spotify`, isolated so nothing else sees its types |
 | 5 Interface | `tui`, `spectrum`, `artwork` |

@@ -7,7 +7,7 @@ use std::time::Duration;
 use crate::audio::Frame;
 use crate::cast::{Cast, Failure, Resource, Timing};
 use crate::domain::SampleRate;
-use crate::stream::{Delivery, WAV_HEADER_BYTES};
+use crate::stream::{Delivery, Kind, WAV_HEADER_BYTES};
 use crate::test_tone::write_test_tone;
 
 const TONE_HZ: f64 = 440.0;
@@ -25,6 +25,7 @@ pub fn stream_tone(
 ) -> Result<(), Failure> {
     let frames = u64::from(seconds) * u64::from(RATE.hz());
     let resource = Resource {
+        kind: Kind::Stored,
         bytes: WAV_HEADER_BYTES as u64 + frames * Frame::S16LE_BYTES as u64,
         duration: Duration::from_secs(seconds.into()),
         body: Box::new(move |start, out| {

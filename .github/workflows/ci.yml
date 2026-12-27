@@ -23,3 +23,35 @@ jobs:
       - run: rustup toolchain install
       - run: cargo install --locked cargo-deny@0.22.3
       - run: cargo xtask verify --strict
+
+  # Recording from the two real sound services, with outputs that need no hardware.
+  sound:
+    strategy:
+      fail-fast: false
+      matrix:
+        service: [pipewire, pulseaudio]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      XDG_RUNTIME_DIR: /tmp/sound
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install
+      - run: cargo test --locked --no-run --test system_stream
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends pulseaudio-utils dbus $PACKAGES
+        env:
+          PACKAGES: ${{ matrix.service == 'pipewire' && 'pipewire pipewire-pulse wireplumber' || 'pulseaudio' }}
+      - run: mkdir -m 700 "$XDG_RUNTIME_DIR"
+      - if: matrix.service == 'pipewire'
+        run: |
+          dbus-run-session -- sh -ec '
+            pipewire & sleep 1; wireplumber & pipewire-pulse & sleep 2
+            pactl info
+            cargo test --locked --test system_stream -- --ignored --nocapture'
+      - if: matrix.service == 'pulseaudio'
+        run: |
+          pulseaudio --daemonize --exit-idle-time=-1 -n --load=module-native-protocol-unix
+          pactl info
+          cargo test --locked --test system_stream -- --ignored --nocapture

@@ -3,10 +3,10 @@
 A Linux-first music TUI, written in Rust, that will play Spotify, local files
 and system audio to local devices and to Sonos/UPnP speakers.
 
-**Status: early.** The binary can list Sonos speakers and play your own music files
-on one you choose, with pause, skip and seek. The test tone has been heard on a real
-Sonos; music files have only been tested against a simulated one. There is no Spotify
-and no full interface yet. The capability table in
+**Status: early.** The binary can list Sonos speakers, play your own music files on one
+you choose, and send it everything the computer plays. Files, with a pause of several
+minutes, have worked on a real Sonos; system sound has only been tested against a
+simulated one. There is no Spotify and no full interface yet. The capability table in
 [docs/VERIFICATION.md](docs/VERIFICATION.md) is the current truth.
 
 ## Install on Ubuntu or Raspberry Pi OS
@@ -80,6 +80,40 @@ Pausing in the Sonos app works too. There is a short gap between tracks. A file 
 cannot be played is named and skipped. Damaged parts of a file become silence and are
 reported.
 
+## Play everything the computer plays
+
+```sh
+ad-hoc-tunes stream-system <name-or-ip> [--port <port>] [--buffer <ms>]
+```
+
+This sends the sound of the default output, from every program, to the speaker until you
+quit. It needs PipeWire or PulseAudio, which the desktop versions of Ubuntu and Raspberry Pi OS have. Run
+it as the user who is logged in to the desktop, without `sudo`. If you pick another
+output in the sound settings, it follows.
+
+| Type | To |
+|---|---|
+| `p` | pause or resume; resuming continues with what plays at that moment |
+| nothing | see whether it is streaming and whether the computer makes any sound |
+| `q` | stop and quit |
+
+The speaker runs behind the computer by at least the buffer, half a second unless you
+choose another, so it does not suit video or games. If the sound breaks up, try
+`--buffer 2000`.
+
+The computer's own speakers keep playing too, and muting them can also silence the stream.
+To hear only the Sonos, make an output that leads nowhere before you start:
+
+```sh
+pactl load-module module-null-sink sink_name=sonos
+pactl set-default-sink sonos
+```
+
+To go back, run `pactl unload-module module-null-sink`, or log out and in again.
+
+If the speaker is stopped in the Sonos app, the program waits for `p`. If something else is
+started on it, the program ends.
+
 ## Other commands
 
 ```sh
@@ -90,7 +124,7 @@ ad-hoc-tunes stream-tone <ip> [secs]     # the same, without a search
 ad-hoc-tunes test-tone /tmp/tone.wav 2   # write the tone to a file instead
 ```
 
-`play` and `stream-tone` replace what the speaker is playing and do not restore it. They
+`play`, `stream-system` and `stream-tone` replace what the speaker is playing and do not restore it. They
 leave the volume alone. A grouped speaker plays on its whole group. Ctrl-C ends the
 program without telling the speaker to stop; it runs out of audio on its own.
 

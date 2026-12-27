@@ -1,4 +1,4 @@
-//! One finite stream playing on one Sonos group, and what can be proven about it.
+//! One stream playing on one Sonos group, and what can be proven about it.
 
 use std::fmt;
 use std::io;
@@ -7,7 +7,8 @@ use std::time::{Duration, Instant};
 
 use crate::sonos::{self, Transport};
 use crate::stream::{
-    Delivery, RendererEvidence, StreamServer, TransportState, WriteBody, local_address_towards,
+    Delivery, Kind, RendererEvidence, StreamServer, TransportState, WriteBody,
+    local_address_towards,
 };
 
 const TOLERATED_POLL_FAILURES: u32 = 3;
@@ -85,6 +86,7 @@ impl From<sonos::Error> for Failure {
 
 /// Audio of known size, as a complete WAV resource.
 pub struct Resource {
+    pub kind: Kind,
     pub bytes: u64,
     pub duration: Duration,
     pub body: Box<WriteBody>,
@@ -134,8 +136,14 @@ impl Cast {
         let local = local_address_towards(coordinator)
             .map_err(|error| Failure::Listen(unspecified, error))?;
         let address = SocketAddrV4::new(local, port);
-        let server = StreamServer::start(address, *coordinator.ip(), resource.bytes, resource.body)
-            .map_err(|error| Failure::Listen(address, error))?;
+        let server = StreamServer::start(
+            address,
+            *coordinator.ip(),
+            resource.bytes,
+            resource.kind,
+            resource.body,
+        )
+        .map_err(|error| Failure::Listen(address, error))?;
 
         let transport = Transport::new(coordinator);
         let url = server.url();
