@@ -69,16 +69,31 @@ work there, but streaming should not. Mirrored networking needs Windows 11 22H2 
    wsl --shutdown
    ```
 
-3. In WSL, `ip -4 addr` should now show the PC's own LAN address.
+3. In WSL, `wslinfo --networking-mode` should print `mirrored`, and `ip -4 addr`
+   should show the PC's own LAN address.
 
 To undo: remove the line from `.wslconfig` and run
 `Remove-NetFirewallHyperVRule -Name AdHocTunesTcp` and the same for `AdHocTunesUdp`.
 
-| Symptom | Likely cause |
+### When the search finds nothing
+
+`speakers <ip>` with an address from the Sonos app skips the search, and one speaker
+lists all the others. An empty search prints one line per network it tried:
+
+| What you see | Likely cause |
 |---|---|
-| `speakers` finds nothing, `speakers <ip>` works | search replies blocked: mirrored mode or the UDP rule |
-| `speakers <ip>` gives no answer | wrong address, or the PC is on another network or a VPN |
+| Only a `172.16.x.x` to `172.31.x.x` address, in WSL | still on NAT: `.wslconfig` was not picked up, or WSL was not restarted |
+| Your LAN address, requests sent, 0 replies | replies blocked by a firewall, or the router or Wi-Fi does not pass multicast |
+| Your LAN address, `failed: ...` | the system refused the request; the reason follows |
+| Your LAN is not listed | the PC is on another network, or a VPN has taken over |
+| `speakers <ip>` gives no answer | wrong address, another network or a VPN |
 | "accepted ... but never connected" | the way back is blocked: mirrored mode or the TCP rule |
+
+To see whether the Windows rules exist, in PowerShell as administrator:
+`Get-NetFirewallHyperVRule -Name AdHocTunes*`. People report mixed results with
+multicast in mirrored mode ([discussion](https://github.com/microsoft/WSL/discussions/10614)),
+and one found that other Windows firewall policy overrode the WSL setting. If the
+rules are present and the search still finds nothing, use an IP address.
 
 ## Verify
 

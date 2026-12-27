@@ -21,7 +21,7 @@ real Sonos behaves.
 | Check | Result |
 |---|---|
 | `cargo xtask verify --strict` | PASS, all 7 checks |
-| Tests, x86_64 | PASS, 39 of 39 (37 in the package, 2 in `xtask`) |
+| Tests, x86_64 | PASS, 40 of 40 (38 in the package, 2 in `xtask`) |
 | Tone received by the simulated speaker | PASS, byte for byte equal to the `test-tone` file |
 | Real multicast between network namespaces, speaker on the non-default of two interfaces | PASS, found and streamed to by name |
 | Same, behind a stateful firewall with no rules | search finds nothing; typed IP lists the speaker; streaming reports "never connected" |
@@ -29,6 +29,12 @@ real Sonos behaves.
 | Release binary size, x86_64 | 1,253,784 bytes stripped (was 352,096); 9,625,352 with line tables |
 
 The namespace checks were run by hand; CI covers the rest with unicast on loopback.
+
+First runs on a Windows PC, 2026-12-27, WSL2 with Ubuntu 24.04: the build and
+tests passed. `speakers` found nothing on what appeared to be the default NAT
+network. A later search by the Director, while switching to mirrored networking,
+also found nothing; the cause is not known. An empty search now reports what it sent
+and received on each network, because its message could not tell these cases apart.
 
 Defect found by the tests and fixed: a speaker that hung up early was reported as
 finished, because the unread audio had already reached the kernel's send buffer.
@@ -54,7 +60,7 @@ rustc 1.100.1.
 | Check | Why |
 |---|---|
 | Real Sonos speaker, audible output | none reachable from the development machine; `stream-tone` is the test to run |
-| WSL2, mirrored or NAT | needs a Windows PC; the README steps come from Microsoft's documentation |
+| WSL2 streaming, and any success with mirrored networking | needs a Windows PC; the README steps come from Microsoft's documentation |
 | Raspberry Pi | none available; other ARM64 results say nothing about its timing |
 | Local audible output, microphone, Spotify account | no hardware or account, and no code yet |
 | Latency, CPU and memory targets | nothing real-time runs yet, so there is nothing meaningful to measure |

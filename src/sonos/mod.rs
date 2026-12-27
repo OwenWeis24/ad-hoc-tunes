@@ -5,7 +5,7 @@ mod soap;
 mod topology;
 mod transport;
 
-pub use find::{Unreachable, find};
+pub use find::{Report, find};
 pub use soap::Error;
 pub use topology::{Household, Speaker, household};
 pub use transport::Transport;

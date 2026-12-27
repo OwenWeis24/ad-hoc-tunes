@@ -64,14 +64,20 @@ fn search_reports_each_speaker_once_without_naming_a_player() {
         ssdp_reply(mock.address),
     ]);
     let mut found = Vec::new();
-    let unreachable = find(&search(target, 1300), |speaker, _| {
+    let report = find(&search(target, 1300), |speaker, _| {
         found.push((speaker.room.clone(), speaker.address));
         ControlFlow::Continue(())
-    })
-    .unwrap();
+    });
     assert_eq!(found, [("Gallery".to_owned(), mock.address)]);
-    let failed: Vec<_> = unreachable.iter().map(|(address, _)| *address).collect();
+    let failed: Vec<_> = report
+        .unreachable
+        .iter()
+        .map(|(address, _)| *address)
+        .collect();
     assert_eq!(failed, [dead]);
+    // Two searches in 1.3 s, each answered by five packets.
+    let attempt = &report.attempts[0];
+    assert_eq!((attempt.sent, attempt.replies, attempt.ignored), (2, 6, 4));
 }
 
 #[test]
@@ -87,8 +93,7 @@ fn a_silent_device_delays_nobody_and_a_match_ends_the_search() {
     find(&search(target, 30_000), |_, _| {
         first = Some(start.elapsed());
         ControlFlow::Break(())
-    })
-    .unwrap();
+    });
     assert!(first.unwrap() < Duration::from_secs(1));
     assert!(start.elapsed() < Duration::from_secs(6));
 }
@@ -99,15 +104,21 @@ fn an_unusable_interface_does_not_stop_the_others() {
     let mut search = search(ssdp(vec![ssdp_reply(mock.address)]), 400);
     search.interfaces.insert(0, Ipv4Addr::new(192, 0, 2, 77));
     let mut count = 0;
-    find(&search, |_, _| {
+    let report = find(&search, |_, _| {
         count += 1;
         ControlFlow::Continue(())
-    })
-    .unwrap();
+    });
     assert_eq!(count, 1);
 
-    search.interfaces.truncate(1);
-    assert!(find(&search, |_, _| ControlFlow::Continue(())).is_err());
+    let failed: Vec<_> = report.attempts.iter().map(|a| a.error.is_some()).collect();
+    assert_eq!(failed, [true, false]);
+}
+
+#[test]
+fn an_unanswered_search_shows_that_it_was_sent() {
+    let report = find(&search(ssdp(vec![]), 300), |_, _| ControlFlow::Continue(()));
+    let text = report.attempts[0].to_string();
+    assert!(text.starts_with("from 127.0.0.1: 1 requests sent, 0 replies on UDP port"));
 }
 
 #[test]

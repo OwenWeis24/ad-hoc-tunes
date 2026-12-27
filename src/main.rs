@@ -8,7 +8,7 @@ use std::process::ExitCode;
 
 use ad_hoc_tunes::discovery::Search;
 use ad_hoc_tunes::domain::SampleRate;
-use ad_hoc_tunes::sonos::{CONTROL_PORT, Household, Speaker, find, household};
+use ad_hoc_tunes::sonos::{CONTROL_PORT, Household, Report, Speaker, find, household};
 use ad_hoc_tunes::stream::Delivery;
 use ad_hoc_tunes::test_tone::write_test_tone;
 use ad_hoc_tunes::tone_stream::{Timing, stream_tone};
@@ -31,6 +31,10 @@ const TONE_HZ: f64 = 440.0;
 /// One number for both directions a firewall must allow: search replies (UDP)
 /// and the audio stream (TCP).
 const PORT: u16 = 5901;
+
+const NOTHING_FOUND: &str = "\
+no Sonos speakers found. If you know one speaker's IP, try `ad-hoc-tunes speakers <ip>`:
+it needs no search and lists every speaker. See \"When the search finds nothing\" in README.md.";
 
 type Outcome = Result<(), Box<dyn Error>>;
 
@@ -105,22 +109,31 @@ fn test_tone(path: &OsString, seconds: u32) -> Outcome {
 fn list_speakers() -> Outcome {
     eprintln!("Searching for 4 seconds...");
     let mut any = false;
-    let unreachable = find(&Search::everywhere(PORT)?, |speaker, home| {
+    let report = find(&Search::everywhere(PORT)?, |speaker, home| {
         print_speaker(speaker, home);
         any = true;
         ControlFlow::Continue(())
-    })?;
-    for (address, error) in unreachable {
-        eprintln!("{address} answered the search, but: {error}");
-    }
+    });
+    explain(&report, !any);
     if any {
         Ok(())
     } else {
-        Err(
-            "no Sonos speakers found. If you know one speaker's IP, try \
-             `ad-hoc-tunes speakers <ip>`. On WSL2, see README.md."
-                .into(),
-        )
+        Err(NOTHING_FOUND.into())
+    }
+}
+
+/// Reports failures, and for an empty search also what was tried.
+fn explain(report: &Report, nothing_found: bool) {
+    for attempt in &report.attempts {
+        if nothing_found || attempt.error.is_some() {
+            eprintln!("Searched {attempt}.");
+        }
+    }
+    if report.attempts.is_empty() {
+        eprintln!("There is no active IPv4 network to search.");
+    }
+    for (address, error) in &report.unreachable {
+        eprintln!("{address} answered the search, but: {error}");
     }
 }
 
@@ -159,17 +172,18 @@ fn choose(wanted: &str) -> Result<(Speaker, Household), Box<dyn Error>> {
     let is_wanted = |speaker: &Speaker| speaker.room.to_lowercase() == wanted.to_lowercase();
     let mut chosen = None;
     let mut seen = Vec::new();
-    find(&Search::everywhere(PORT)?, |speaker, home| {
+    let report = find(&Search::everywhere(PORT)?, |speaker, home| {
         if is_wanted(speaker) {
             chosen = Some((speaker.clone(), home.clone()));
             return ControlFlow::Break(());
         }
         seen.push(speaker.room.clone());
         ControlFlow::Continue(())
-    })?;
+    });
     let Some((speaker, home)) = chosen else {
+        explain(&report, seen.is_empty());
         return Err(match seen[..] {
-            [] => format!("no speakers found while looking for {wanted:?}; try its IP address"),
+            [] => NOTHING_FOUND.to_owned(),
             _ => format!(
                 "no speaker is called {wanted:?}. Found: {}",
                 seen.join(", ")

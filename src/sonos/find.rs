@@ -1,5 +1,4 @@
 use std::collections::HashSet;
-use std::io;
 use std::net::SocketAddrV4;
 use std::ops::ControlFlow;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -7,13 +6,18 @@ use std::sync::mpsc;
 use std::thread;
 
 use super::{Error, Household, Speaker, household};
-use crate::discovery::Search;
+use crate::discovery::{Attempt, Search};
 
 /// Limits how many requests a flood of forged replies can cause.
 const MAX_DEVICES: usize = 64;
 
-/// A device that answered the search but not its control port.
-pub type Unreachable = (SocketAddrV4, Error);
+/// What a search did, apart from the speakers it reported.
+#[derive(Debug, Default)]
+pub struct Report {
+    pub attempts: Vec<Attempt>,
+    /// Devices that answered the search but not their control port.
+    pub unreachable: Vec<(SocketAddrV4, Error)>,
+}
 
 /// Searches the network and reports each visible speaker once, as soon as it is
 /// known, until the search window closes or `on_speaker` breaks. A slow device
@@ -21,7 +25,7 @@ pub type Unreachable = (SocketAddrV4, Error);
 pub fn find(
     search: &Search,
     mut on_speaker: impl FnMut(&Speaker, &Household) -> ControlFlow<()>,
-) -> io::Result<Vec<Unreachable>> {
+) -> Report {
     let stop = &AtomicBool::new(false);
     let (address_sender, addresses) = mpsc::channel();
     let (answer_sender, answers) = mpsc::channel();
@@ -55,9 +59,9 @@ pub fn find(
                 Err(error) => unreachable.push((address, error)),
             }
         }
-        searching
-            .join()
-            .unwrap_or_else(|_| Err(io::Error::other("search thread panicked")))?;
-        Ok(unreachable)
+        Report {
+            attempts: searching.join().unwrap_or_default(),
+            unreachable,
+        }
     })
 }

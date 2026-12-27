@@ -1,6 +1,7 @@
 //! SSDP search for Sonos players. It reports addresses only; what a device is
 //! and what it is called comes from the device itself, in `sonos`.
 
+use std::fmt;
 use std::io;
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, UdpSocket};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -50,66 +51,74 @@ impl Search {
         })
     }
 
-    /// Sends each reply's address as it arrives, repeats included, until the
-    /// window closes or `stop` is set. Fails only if no interface could search.
-    pub fn run(&self, stop: &AtomicBool, found: &Sender<SocketAddrV4>) -> io::Result<()> {
-        let results: Vec<io::Result<()>> = thread::scope(|scope| {
+    /// Sends each player's address as it replies, repeats included, until the
+    /// window closes or `stop` is set. Returns what happened on each interface.
+    pub fn run(&self, stop: &AtomicBool, found: &Sender<SocketAddrV4>) -> Vec<Attempt> {
+        thread::scope(|scope| {
             let searches: Vec<_> = self
                 .interfaces
                 .iter()
-                .map(|&interface| scope.spawn(move || self.run_on(interface, stop, found)))
+                .map(|&interface| {
+                    scope.spawn(move || {
+                        let mut attempt = Attempt::new(interface);
+                        attempt.error = self.run_on(&mut attempt, stop, found).err();
+                        attempt
+                    })
+                })
                 .collect();
             searches
                 .into_iter()
-                .map(|search| {
-                    search
-                        .join()
-                        .unwrap_or_else(|_| Err(io::Error::other("search thread panicked")))
+                .zip(&self.interfaces)
+                .map(|(search, &interface)| {
+                    search.join().unwrap_or_else(|_| Attempt {
+                        error: Some(io::Error::other("search thread panicked")),
+                        ..Attempt::new(interface)
+                    })
                 })
                 .collect()
-        });
-        if results.iter().any(Result::is_ok) {
-            return Ok(());
-        }
-        Err(results
-            .into_iter()
-            .find_map(Result::err)
-            .unwrap_or_else(|| io::Error::other("no active IPv4 network interface")))
+        })
     }
 
     fn run_on(
         &self,
-        interface: Ipv4Addr,
+        attempt: &mut Attempt,
         stop: &AtomicBool,
         found: &Sender<SocketAddrV4>,
     ) -> io::Result<()> {
         // Linux sends multicast out of the interface that owns the bound address.
-        let socket = match UdpSocket::bind((interface, self.reply_port)) {
+        let socket = match UdpSocket::bind((attempt.interface, self.reply_port)) {
             Err(error) if error.kind() == io::ErrorKind::AddrInUse => {
-                UdpSocket::bind((interface, 0))?
+                UdpSocket::bind((attempt.interface, 0))?
             }
             other => other?,
         };
+        attempt.reply_port = socket.local_addr()?.port();
         socket.set_multicast_ttl_v4(2)?;
         socket.set_read_timeout(Some(TICK))?;
 
         let start = Instant::now();
-        let mut sends = 0;
         let mut reply = [0; MAX_REPLY];
         while start.elapsed() < self.window && !stop.load(Ordering::Relaxed) {
-            if start.elapsed() >= RESEND * sends {
+            if start.elapsed() >= RESEND * attempt.sent {
                 socket.send_to(SEARCH, self.target)?;
-                sends += 1;
+                attempt.sent += 1;
             }
             match socket.recv_from(&mut reply) {
-                Ok((length, SocketAddr::V4(sender))) => {
-                    if let Some(address) = parse_reply(&reply[..length], *sender.ip())
-                        && found.send(address).is_err()
-                    {
-                        break;
+                Ok((length, sender)) => {
+                    let address = match sender {
+                        SocketAddr::V4(sender) => parse_reply(&reply[..length], *sender.ip()),
+                        SocketAddr::V6(_) => None,
+                    };
+                    match address {
+                        Some(address) => {
+                            attempt.replies += 1;
+                            if found.send(address).is_err() {
+                                break;
+                            }
+                        }
+                        None => attempt.ignored += 1,
                     }
                 }
-                Ok(_) => {}
                 Err(error)
                     if matches!(
                         error.kind(),
@@ -121,6 +130,49 @@ impl Search {
             }
         }
         Ok(())
+    }
+}
+
+/// What one interface did during a search, so that an empty result can be
+/// explained.
+#[derive(Debug)]
+pub struct Attempt {
+    pub interface: Ipv4Addr,
+    pub reply_port: u16,
+    pub sent: u32,
+    pub replies: u32,
+    /// Packets that were not a player announcing itself.
+    pub ignored: u32,
+    pub error: Option<io::Error>,
+}
+
+impl Attempt {
+    fn new(interface: Ipv4Addr) -> Self {
+        Self {
+            interface,
+            reply_port: 0,
+            sent: 0,
+            replies: 0,
+            ignored: 0,
+            error: None,
+        }
+    }
+}
+
+impl fmt::Display for Attempt {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "from {}: {} requests sent, {} replies on UDP port {}",
+            self.interface, self.sent, self.replies, self.reply_port
+        )?;
+        if self.ignored > 0 {
+            write!(f, ", {} unrelated packets ignored", self.ignored)?;
+        }
+        match &self.error {
+            Some(error) => write!(f, "; failed: {error}"),
+            None => Ok(()),
+        }
     }
 }
 
