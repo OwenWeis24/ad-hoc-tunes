@@ -1,23 +1,34 @@
 use std::error::Error;
 use std::ffi::OsString;
 use std::fs::File;
-use std::io::{BufWriter, Write};
+use std::io::{self, BufWriter, Write};
 use std::net::{Ipv4Addr, SocketAddrV4};
 use std::ops::ControlFlow;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::mpsc;
+use std::thread;
+use std::time::Duration;
 
+use ad_hoc_tunes::cast::Timing;
 use ad_hoc_tunes::discovery::Search;
 use ad_hoc_tunes::domain::SampleRate;
+use ad_hoc_tunes::media::collect;
+use ad_hoc_tunes::player::{Input, Notice, Player};
 use ad_hoc_tunes::sonos::{CONTROL_PORT, Household, Report, Speaker, find, household};
 use ad_hoc_tunes::stream::Delivery;
 use ad_hoc_tunes::test_tone::write_test_tone;
-use ad_hoc_tunes::tone_stream::{Timing, stream_tone};
+use ad_hoc_tunes::tone_stream::stream_tone;
 
 const USAGE: &str = "\
 usage:
   ad-hoc-tunes speakers [ip]
       Lists Sonos speakers with their IP addresses. If the search finds none,
       give the IP of any one speaker: it knows all the others.
+  ad-hoc-tunes play <name-or-ip> [--port <port>] <file-or-folder>...
+      Plays music files on one speaker: MP3, FLAC, WAV, Ogg Vorbis, Opus and
+      M4A (AAC-LC or ALAC). A folder stands for all the music inside it. While
+      it plays, type a command and press Enter; `?` lists the commands.
   ad-hoc-tunes stream-tone <name-or-ip> [seconds] [--port <port>]
       Plays a 440 Hz test tone on one speaker (3 to 600 seconds, default 10).
       This replaces what the speaker is playing and does not change its volume.
@@ -25,7 +36,15 @@ usage:
   ad-hoc-tunes test-tone <new-file.wav> [seconds]
       Writes the same tone to a file.
 
-Music playback, capture and the terminal interface are not built yet.";
+Spotify, capture and the terminal interface are not built yet.";
+
+const CONTROLS: &str = "  p        pause or resume
+  n        next track
+  b        back to the start of the track, or to the previous one
+  +30 -10  forward or back by seconds
+  1:30     go to that time
+  Enter    show the position
+  q        stop and quit";
 
 const TONE_HZ: f64 = 440.0;
 /// One number for both directions a firewall must allow: search replies (UDP)
@@ -58,6 +77,12 @@ fn main() -> ExitCode {
             Some((seconds, port)) => play_tone(speaker, seconds, port),
             None => return usage_error(),
         },
+        ([command, speaker, rest @ ..], _) if command == "play" => {
+            match (speaker.to_str(), parse_music(rest)) {
+                (Some(speaker), Some((port, paths))) => play_music(speaker, port, &paths),
+                _ => return usage_error(),
+            }
+        }
         (_, Some(["--help"])) => {
             println!("{USAGE}");
             return ExitCode::SUCCESS;
@@ -87,8 +112,66 @@ fn parse_options(options: &[&str]) -> Option<(u32, u16)> {
         _ => return None,
     };
     let seconds = seconds.parse().ok().filter(|s| (3..=600).contains(s))?;
-    let port = port.map_or(Some(PORT), |port| port.parse().ok().filter(|p| *p != 0))?;
-    Some((seconds, port))
+    Some((seconds, port.map_or(Some(PORT), |port| parse_port(port))?))
+}
+
+fn parse_port(text: &str) -> Option<u16> {
+    text.parse().ok().filter(|port| *port != 0)
+}
+
+fn parse_music(arguments: &[OsString]) -> Option<(u16, Vec<PathBuf>)> {
+    let (port, paths) = match arguments {
+        [option, port, paths @ ..] if option == "--port" => (parse_port(port.to_str()?)?, paths),
+        paths => (PORT, paths),
+    };
+    let paths: Vec<PathBuf> = paths.iter().map(PathBuf::from).collect();
+    (!paths.is_empty()).then_some((port, paths))
+}
+
+fn parse_input(line: &str) -> Option<Input> {
+    let seconds = |text: &str| text.parse().ok().map(Duration::from_secs);
+    match line.trim() {
+        "" => Some(Input::Status),
+        "p" => Some(Input::PauseOrResume),
+        "n" => Some(Input::Next),
+        "b" => Some(Input::Previous),
+        "q" => Some(Input::Quit),
+        text => {
+            if let Some(by) = text.strip_prefix('+') {
+                seconds(by).map(Input::Forward)
+            } else if let Some(by) = text.strip_prefix('-') {
+                seconds(by).map(Input::Back)
+            } else {
+                parse_time(text).map(Input::JumpTo)
+            }
+        }
+    }
+}
+
+/// Reads `m:ss` or `h:mm:ss`.
+fn parse_time(text: &str) -> Option<Duration> {
+    let parts: Vec<&str> = text.split(':').collect();
+    if !(2..=3).contains(&parts.len()) {
+        return None;
+    }
+    let mut total = 0u64;
+    for (index, part) in parts.iter().enumerate() {
+        if part.is_empty() || !part.bytes().all(|byte| byte.is_ascii_digit()) {
+            return None;
+        }
+        let value: u32 = part.parse().ok().filter(|v| index == 0 || *v < 60)?;
+        total = total * 60 + u64::from(value);
+    }
+    Some(Duration::from_secs(total))
+}
+
+fn show_time(time: Duration) -> String {
+    let seconds = time.as_secs();
+    let (hours, minutes, seconds) = (seconds / 3600, seconds / 60 % 60, seconds % 60);
+    match hours {
+        0 => format!("{minutes}:{seconds:02}"),
+        _ => format!("{hours}:{minutes:02}:{seconds:02}"),
+    }
 }
 
 fn parse_address(text: &str) -> Option<SocketAddrV4> {
@@ -197,7 +280,8 @@ fn choose(wanted: &str) -> Result<(Speaker, Household), Box<dyn Error>> {
     Ok((speaker, home))
 }
 
-fn play_tone(wanted: &str, seconds: u32, port: u16) -> Outcome {
+/// Finds the speaker, says what will play, and returns its group's coordinator.
+fn coordinator_of(wanted: &str) -> Result<Speaker, Box<dyn Error>> {
     let (speaker, home) = choose(wanted)?;
     let coordinator = home
         .coordinator(&speaker)
@@ -207,6 +291,84 @@ fn play_tone(wanted: &str, seconds: u32, port: u16) -> Outcome {
     if !group.is_empty() {
         println!("Its group will play too: {}", group.join(", "));
     }
+    Ok(coordinator.clone())
+}
+
+fn play_music(wanted: &str, port: u16, paths: &[PathBuf]) -> Outcome {
+    let (files, failures) = collect(paths);
+    for (path, error) in failures {
+        eprintln!("Cannot read {}: {error}", printable(&path));
+    }
+    if files.is_empty() {
+        return Err("no music files found".into());
+    }
+    let coordinator = coordinator_of(wanted)?;
+    let total = files.len();
+    println!("Type a command and press Enter:\n{CONTROLS}");
+
+    let (sender, input) = mpsc::channel();
+    thread::spawn(move || {
+        for line in io::stdin().lines().map_while(Result::ok) {
+            match parse_input(&line) {
+                Some(input) if sender.send(input).is_ok() => {}
+                Some(_) => return,
+                None => println!("{CONTROLS}"),
+            }
+        }
+    });
+    let player = Player::new(
+        files,
+        coordinator.udn,
+        coordinator.address,
+        port,
+        Timing::default(),
+        |notice| show(&notice, total),
+    )?;
+    match player.run(&input)? {
+        0 => Err("none of the files could be played".into()),
+        _ => Ok(()),
+    }
+}
+
+fn show(notice: &Notice<'_>, total: usize) {
+    match notice {
+        Notice::Track { number, track } => println!(
+            "[{number}/{total}] {} ({})",
+            track.label(),
+            show_time(track.duration())
+        ),
+        Notice::Playing(position) => println!("  Playing from {}.", show_time(*position)),
+        Notice::Paused(position) => println!("  Paused at {}.", show_time(*position)),
+        Notice::Status {
+            track,
+            position,
+            paused,
+        } => println!(
+            "  {} / {}{}",
+            show_time(*position),
+            show_time(track.duration()),
+            if *paused { ", paused" } else { "" }
+        ),
+        Notice::Unplayable { file, reason } => {
+            eprintln!("Skipped {}: {reason}", printable(file));
+        }
+        Notice::Damaged(pieces) => {
+            eprintln!("  The file is damaged: {pieces} pieces were replaced by silence.");
+        }
+        Notice::CutShort(reason) => eprintln!("  The track was cut short: {reason}."),
+    }
+}
+
+/// A path without characters that could control the terminal.
+fn printable(path: &Path) -> String {
+    path.to_string_lossy()
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect()
+}
+
+fn play_tone(wanted: &str, seconds: u32, port: u16) -> Outcome {
+    let coordinator = coordinator_of(wanted)?;
     stream_tone(
         coordinator.address,
         port,
@@ -231,4 +393,34 @@ fn play_tone(wanted: &str, seconds: u32, port: u16) -> Outcome {
     )?;
     println!("Finished. Only you can confirm that it was audible.");
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn typed_commands() {
+        let seconds = Duration::from_secs;
+        for (line, input) in [
+            ("p", Some(Input::PauseOrResume)),
+            (" n ", Some(Input::Next)),
+            ("", Some(Input::Status)),
+            ("+30", Some(Input::Forward(seconds(30)))),
+            ("-5", Some(Input::Back(seconds(5)))),
+            ("1:05", Some(Input::JumpTo(seconds(65)))),
+            ("90:00", Some(Input::JumpTo(seconds(5400)))),
+            ("1:00:01", Some(Input::JumpTo(seconds(3601)))),
+            ("90", None),
+            ("1:60", None),
+            ("1:", None),
+            ("--5", None),
+            ("1:+5", None),
+            ("play", None),
+        ] {
+            assert_eq!(parse_input(line), input, "{line:?}");
+        }
+        assert_eq!(show_time(seconds(65)), "1:05");
+        assert_eq!(show_time(seconds(3601)), "1:00:01");
+    }
 }

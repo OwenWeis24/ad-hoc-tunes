@@ -16,7 +16,7 @@ calls the engines directly, hides ordering bugs in timing.
 
 ## 3. `rtrb` for the audio ring
 
-The only runtime dependency (MIT or Apache-2.0, no dependencies of its own). It
+The first runtime dependency (MIT or Apache-2.0, no dependencies of its own). It
 is a wait-free single-producer, single-consumer ring. Writing our own would need
 `unsafe`, which is denied in this workspace. `ringbuf` has more features than we use.
 
@@ -52,8 +52,7 @@ exits without waiting. This was read in the source, not reproduced.
 | `GetZoneGroupState`, `Coordinator`, `Invisible`, `Satellite` | [SoCo](https://soco.readthedocs.io/en/v0.19/_modules/soco/core.html) and [sonor](https://docs.rs/crate/sonor/latest/source/src/speaker.rs), read as references |
 | Separate levels of delivery evidence | Our own |
 
-No code was copied. SWYH-RS answers range requests; we send the whole resource,
-which HTTP allows. Revisit that if a real speaker objects.
+No code was copied. Range requests were first left out; decision 10 adds them.
 
 ## 7. Network dependencies
 
@@ -76,6 +75,45 @@ Search replies (UDP) and the stream (TCP) use the same known number so that a
 firewall can allow them. A stateful firewall does not recognise a unicast reply to
 a multicast search, so a random port would need a much wider rule. It is also the
 port SWYH-RS used in the Director's setup, so the two cannot stream at once without `--port`.
+
+## 9. Decoders: Symphonia, and symphonia-opus
+
+| Crate | Why | Alternative |
+|---|---|---|
+| `symphonia` 0.6.1, chosen formats only | Pure Rust, reads all required formats but Opus, exact seeking | One crate per format: five interfaces to keep alike |
+| `symphonia-opus` 0.1.3 | No unsafe code; its authors report passing all the IETF test vectors | `libopus` is C, which the pure Rust rule excludes |
+
+Both are MPL-2.0. That covers changes to their own files, not our code, so `deny.toml`
+allows it for these crates only. `symphonia-opus` is new and little used: we have checked
+it on one file from an independent encoder, not on the IETF vectors. Symphonia's SIMD
+option would add `rustfft`; without it, decoding is far faster than real time already.
+
+Not supported: HE-AAC, more than two channels, DRM, and rates that are not a whole
+multiple of one Sonos accepts. The rate filter is ours because only whole factors are
+needed, which takes about 40 lines; a general resampler would be another dependency.
+
+16-bit output is now `sample * 32768`, limited to the 16-bit range. The earlier factor
+32767 changed loud samples of 16-bit files by one step. 24-bit files are rounded without dither.
+
+## 10. One WAV stream per track, with byte ranges
+
+Sonos can read some of these formats itself, but decoding here gives one path for every
+format and will feed the spectrum later. WAV of known length is the form that the Director
+has heard working. [Sonos's documentation](https://docs.sonos.com/docs/streaming-basics)
+says that players ask for part of a file after a pause and need a `206` answer, so the
+server gives one.
+
+A seek starts a new stream instead of using the speaker's own `Seek`. It relies only on
+the two commands already seen to work. The price is a short silence.
+
+Tracks have a gap between them of up to the poll interval (0.5 s) plus the speaker's start.
+Sonos's `SetNextAVTransportURI`, or one stream for the whole queue, could remove it.
+That needs a real speaker to try and is not done.
+
+## 11. Typed commands before the interface
+
+`play` reads lines from standard input. Single keys would need a terminal library, which
+arrives with the interface that will replace this. Lines also make it easy to test and script.
 
 ## Open: native Spotify playback
 

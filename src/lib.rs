@@ -1,7 +1,10 @@
 pub mod audio;
+pub mod cast;
 pub mod control;
 pub mod discovery;
 pub mod domain;
+pub mod media;
+pub mod player;
 pub mod sonos;
 pub mod stream;
 pub mod test_tone;

@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use crate::domain::{Destination, Route, RouteError, SessionId};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -18,16 +20,26 @@ pub enum Observed {
 pub struct Playback {
     pub session: SessionId,
     pub route: Route,
+    /// Which of the tracks given to `Command::Start` this is.
+    pub track: usize,
     pub desired: Desired,
     pub observed: Observed,
-    pub position_frames: u64,
+    pub position: Duration,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Command {
-    Start(Route),
+    /// Plays this many tracks, numbered from 0, in order. A source without
+    /// tracks of its own counts as one.
+    Start(Route, usize),
     SwitchDestination(Destination),
     SetDesired(Desired),
+    /// Plays the next track, or stops after the last one.
+    Next,
+    /// Plays the previous track, or the first one again.
+    Previous,
+    /// Moves within the current track, which stays paused if it is.
+    Seek(Duration),
     Stop,
 }
 
@@ -42,9 +54,12 @@ pub struct Event {
 pub enum EventKind {
     Playing,
     Paused,
-    Position(u64),
+    Position(Duration),
     Failed(String),
+    /// The track played to its end; the next one follows.
     Ended,
+    /// The track cannot be played. It leaves the queue and the next one follows.
+    Unplayable,
 }
 
 /// Work for the engines. The executor must run effects in order and finish a
@@ -55,8 +70,9 @@ pub enum Effect {
     Launch {
         session: SessionId,
         route: Route,
+        track: usize,
         desired: Desired,
-        from_frame: u64,
+        from: Duration,
     },
     SetDesired(SessionId, Desired),
 }
@@ -67,6 +83,8 @@ pub enum Effect {
 pub struct Control {
     last_session: SessionId,
     playback: Option<Playback>,
+    /// Tracks that may still be played, in order.
+    queue: Vec<usize>,
 }
 
 impl Default for Control {
@@ -74,6 +92,7 @@ impl Default for Control {
         Self {
             last_session: SessionId::FIRST,
             playback: None,
+            queue: Vec::new(),
         }
     }
 }
@@ -85,11 +104,14 @@ impl Control {
 
     pub fn command(&mut self, command: Command) -> Result<Vec<Effect>, RouteError> {
         Ok(match command {
-            Command::Start(route) => self.launch(route, Desired::Playing, 0),
+            Command::Start(route, tracks) => {
+                self.queue = (0..tracks).collect();
+                self.play(route, self.queue.first().copied(), Desired::Playing)
+            }
             Command::SwitchDestination(destination) => match &self.playback {
                 Some(current) if *current.route.destination() != destination => {
                     let route = Route::new(current.route.source(), destination)?;
-                    self.launch(route, current.desired, current.position_frames)
+                    self.launch(route, current.track, current.desired, current.position)
                 }
                 _ => Vec::new(),
             },
@@ -103,6 +125,27 @@ impl Control {
                     }
                 }
                 _ => Vec::new(),
+            },
+            Command::Next => match &self.playback {
+                Some(current) => {
+                    let next = self.after(current.track);
+                    self.play(current.route.clone(), next, Desired::Playing)
+                }
+                None => Vec::new(),
+            },
+            Command::Previous => match &self.playback {
+                Some(current) => {
+                    let before = self.queue.iter().rfind(|track| **track < current.track);
+                    let track = before.copied().unwrap_or(current.track);
+                    self.play(current.route.clone(), Some(track), Desired::Playing)
+                }
+                None => Vec::new(),
+            },
+            Command::Seek(to) => match &self.playback {
+                Some(current) => {
+                    self.launch(current.route.clone(), current.track, current.desired, to)
+                }
+                None => Vec::new(),
             },
             Command::Stop => self.teardown().into_iter().collect(),
         })
@@ -118,32 +161,59 @@ impl Control {
         match event.kind {
             EventKind::Playing => current.observed = Observed::Playing,
             EventKind::Paused => current.observed = Observed::Paused,
-            EventKind::Position(frames) => current.position_frames = frames,
+            EventKind::Position(position) => current.position = position,
             EventKind::Failed(reason) => {
                 current.observed = Observed::Failed(reason);
                 return vec![Effect::Teardown(current.session)];
             }
-            EventKind::Ended => return self.teardown().into_iter().collect(),
+            kind @ (EventKind::Ended | EventKind::Unplayable) => {
+                let (route, track, desired) =
+                    (current.route.clone(), current.track, current.desired);
+                if kind == EventKind::Unplayable {
+                    self.queue.retain(|other| *other != track);
+                }
+                return self.play(route, self.after(track), desired);
+            }
         }
         Vec::new()
     }
 
-    fn launch(&mut self, route: Route, desired: Desired, from_frame: u64) -> Vec<Effect> {
+    fn after(&self, track: usize) -> Option<usize> {
+        self.queue.iter().copied().find(|other| *other > track)
+    }
+
+    /// Plays a track from its start, or stops if there is none.
+    fn play(&mut self, route: Route, track: Option<usize>, desired: Desired) -> Vec<Effect> {
+        match track {
+            Some(track) => self.launch(route, track, desired, Duration::ZERO),
+            None => self.teardown().into_iter().collect(),
+        }
+    }
+
+    fn launch(
+        &mut self,
+        route: Route,
+        track: usize,
+        desired: Desired,
+        from: Duration,
+    ) -> Vec<Effect> {
         let mut effects: Vec<Effect> = self.teardown().into_iter().collect();
         self.last_session = self.last_session.next();
         let session = self.last_session;
         self.playback = Some(Playback {
             session,
             route: route.clone(),
+            track,
             desired,
             observed: Observed::Starting,
-            position_frames: from_frame,
+            position: from,
         });
         effects.push(Effect::Launch {
             session,
             route,
+            track,
             desired,
-            from_frame,
+            from,
         });
         effects
     }

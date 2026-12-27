@@ -3,23 +3,22 @@
 A Linux-first music TUI, written in Rust, that will play Spotify, local files
 and system audio to local devices and to Sonos/UPnP speakers.
 
-**Status: early.** The binary can list Sonos speakers and play a test tone on one
-you choose; that has been heard on a real Sonos from a Raspberry Pi 4. It cannot play
-music or show an interface yet. The capability table in
+**Status: early.** The binary can list Sonos speakers and play your own music files
+on one you choose, with pause, skip and seek. The test tone has been heard on a real
+Sonos; music files have only been tested against a simulated one. There is no Spotify
+and no full interface yet. The capability table in
 [docs/VERIFICATION.md](docs/VERIFICATION.md) is the current truth.
 
-## Test on a Raspberry Pi 4
+## Install on Ubuntu or Raspberry Pi OS
 
-The main test path. It needs 64-bit Raspberry Pi OS, on the same network as the
-speakers. You do not need to know a speaker's IP address.
+It needs a 64-bit system on the same network as the speakers. You do not need to know
+a speaker's IP address.
 
-1. Check that the system is 64-bit. This must print `arm64`:
+1. Check that the system is 64-bit. This must print `amd64` (PC) or `arm64` (Raspberry Pi):
 
    ```sh
    dpkg --print-architecture
    ```
-
-   `uname -m` is not enough: a 32-bit system can run a 64-bit kernel.
 
 2. Install the build tools and [rustup](https://rustup.rs):
 
@@ -44,15 +43,44 @@ speakers. You do not need to know a speaker's IP address.
    ./target/release/ad-hoc-tunes speakers
    ```
 
-5. Check the speaker's volume, then play 10 seconds of tone using a name from that list:
+5. Check the speaker's volume, then play a file or a folder using a name from that list:
 
    ```sh
-   ./target/release/ad-hoc-tunes stream-tone "Gallery"
+   ./target/release/ad-hoc-tunes play "Gallery" ~/Music
    ```
+
+   If that fails, `stream-tone "Gallery"` plays a test tone without any music file.
 
 To update later: `git pull && cargo build --release --locked`.
 
-## Commands
+## Play music
+
+```sh
+ad-hoc-tunes play <name-or-ip> [--port <port>] <file-or-folder>...
+```
+
+It plays MP3, FLAC, WAV, Ogg Vorbis, Opus and M4A or AAC (AAC-LC and ALAC), mono or
+stereo. A folder stands for all the music inside it, in order of path and number. Rates
+above 48 kHz are lowered to 48 or 44.1 kHz, and everything is sent as 16-bit, so 24-bit
+files lose their extra depth.
+
+While it plays, type a command and press Enter:
+
+| Type | To |
+|---|---|
+| `p` | pause or resume |
+| `n` | play the next track |
+| `b` | go to the start of the track, or to the previous one in its first 3 seconds |
+| `+30`, `-10` | move by that many seconds |
+| `1:30` | go to that time |
+| nothing | see the position |
+| `q` | stop and quit |
+
+Pausing in the Sonos app works too. There is a short gap between tracks. A file that
+cannot be played is named and skipped. Damaged parts of a file become silence and are
+reported.
+
+## Other commands
 
 ```sh
 ad-hoc-tunes speakers                    # search, then list IP addresses and names
@@ -62,8 +90,8 @@ ad-hoc-tunes stream-tone <ip> [secs]     # the same, without a search
 ad-hoc-tunes test-tone /tmp/tone.wav 2   # write the tone to a file instead
 ```
 
-`stream-tone` replaces what the speaker is playing and does not restore it. It
-leaves the volume alone. A grouped speaker plays on its whole group. Ctrl-C ends the
+`play` and `stream-tone` replace what the speaker is playing and do not restore it. They
+leave the volume alone. A grouped speaker plays on its whole group. Ctrl-C ends the
 program without telling the speaker to stop; it runs out of audio on its own.
 
 `test-tone` refuses to overwrite an existing file. Exit codes: 0 success, 1 failure,

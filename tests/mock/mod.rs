@@ -1,4 +1,5 @@
 //! A simulated Sonos player: SSDP replies, SOAP control and a real HTTP pull.
+#![allow(dead_code)] // Each test program uses only a part of it.
 
 use std::io::{Read, Write};
 use std::net::{Ipv4Addr, SocketAddrV4, TcpListener, TcpStream, UdpSocket};
@@ -6,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Behaviour {
     Normal,
     /// Accepts the URL and claims to play it, but never connects.
@@ -18,13 +19,27 @@ pub enum Behaviour {
     /// Someone starts other music right after our Play.
     PlaysSomethingElse,
     RefusesUri,
+    /// Plays at eight times normal speed, reading as it goes, and can pause.
+    Music,
+    /// Like `Music`, but closes the connection when paused and asks for the
+    /// rest of the stream when resumed.
+    MusicReconnects,
+    /// Like `Music`, but refuses to pause.
+    MusicCannotPause,
 }
+
+/// The `Music` behaviours expect 44.1 kHz.
+const BYTES_PER_SECOND: usize = 44_100 * 4;
 
 pub struct State {
     pub uri: String,
     pub transport: &'static str,
     pub pulled: Vec<u8>,
     pub actions: Vec<String>,
+    /// For the `Music` behaviours: what was received from each URL in turn.
+    pub streams: Vec<Vec<u8>>,
+    /// The `Range` header of every request.
+    pub ranges: Vec<Option<String>>,
 }
 
 pub struct Mock {
@@ -43,6 +58,8 @@ impl Mock {
             transport: "STOPPED",
             pulled: Vec::new(),
             actions: Vec::new(),
+            streams: Vec::new(),
+            ranges: Vec::new(),
         }));
         let shared = Arc::clone(&state);
         thread::spawn(move || {
@@ -109,9 +126,22 @@ fn answer(mut socket: TcpStream, behaviour: Behaviour, topology: &str, shared: &
             return respond(&mut socket, "500 Error", "<errorCode>714</errorCode>");
         }
         "SetAVTransportURI" => {
+            state.streams.push(Vec::new());
             state.uri = between(&request, "<CurrentURI>", "</CurrentURI>")
                 .unwrap()
                 .into();
+            String::new()
+        }
+        "Pause" if behaviour == Behaviour::MusicCannotPause => {
+            state.actions.push(action.into());
+            return respond(&mut socket, "500 Error", "<errorCode>701</errorCode>");
+        }
+        "Pause" => {
+            state.transport = "PAUSED_PLAYBACK";
+            String::new()
+        }
+        "Play" if state.transport == "PAUSED_PLAYBACK" => {
+            state.transport = "PLAYING";
             String::new()
         }
         "Play" => {
@@ -123,6 +153,10 @@ fn answer(mut socket: TcpStream, behaviour: Behaviour, topology: &str, shared: &
                     state.uri = "x-sonos-spotify:other".into();
                     state.transport = "PLAYING";
                 }
+                Behaviour::Music | Behaviour::MusicReconnects | Behaviour::MusicCannotPause => {
+                    let reconnect = behaviour == Behaviour::MusicReconnects;
+                    thread::spawn(move || play_music(&uri, reconnect, &shared));
+                }
                 _ => drop(thread::spawn(move || play(&uri, behaviour, &shared))),
             }
             String::new()
@@ -132,6 +166,14 @@ fn answer(mut socket: TcpStream, behaviour: Behaviour, topology: &str, shared: &
             String::new()
         }
         "GetMediaInfo" => element("CurrentURI", &state.uri),
+        "GetPositionInfo" => {
+            let received = state.streams.last().map_or(0, Vec::len);
+            let seconds = received.saturating_sub(44) / BYTES_PER_SECOND;
+            element(
+                "RelTime",
+                &format!("0:{:02}:{:02}", seconds / 60, seconds % 60),
+            )
+        }
         "GetTransportInfo" => element("CurrentTransportState", state.transport),
         other => panic!("unexpected action {other}"),
     };
@@ -171,6 +213,68 @@ fn play(uri: &str, behaviour: Behaviour, shared: &Mutex<State>) {
         thread::sleep(Duration::from_millis(1200));
     }
     shared.lock().unwrap().transport = "STOPPED";
+}
+
+fn play_music(uri: &str, reconnect: bool, shared: &Mutex<State>) {
+    let tick = Duration::from_millis(10);
+    let mut connection = None;
+    loop {
+        thread::sleep(tick);
+        let mut state = shared.lock().unwrap();
+        if state.uri != uri || state.transport == "STOPPED" {
+            return;
+        }
+        if state.transport == "PAUSED_PLAYBACK" {
+            if reconnect {
+                connection = None;
+            }
+            continue;
+        }
+        let received = state.streams.last().unwrap().len();
+        let mut socket = connection.take().unwrap_or_else(|| {
+            let range = (received > 0).then(|| format!("bytes={received}-"));
+            state.ranges.push(range.clone());
+            open(uri, range)
+        });
+        let mut block = vec![0; BYTES_PER_SECOND * 8 / 100];
+        let read = socket.read(&mut block).unwrap_or(0);
+        if read == 0 {
+            state.transport = "STOPPED";
+            return;
+        }
+        state.streams.last_mut().unwrap().extend(&block[..read]);
+        state.transport = "PLAYING";
+        connection = Some(socket);
+    }
+}
+
+/// Requests a stream and reads up to the start of its body.
+fn open(uri: &str, range: Option<String>) -> TcpStream {
+    let (host, path) = uri
+        .strip_prefix("http://")
+        .unwrap()
+        .split_once('/')
+        .unwrap();
+    let mut socket = TcpStream::connect(host).unwrap();
+    let range = range.map_or(String::new(), |range| format!("Range: {range}\r\n"));
+    write!(
+        socket,
+        "GET /{path} HTTP/1.1\r\nHost: {host}\r\n{range}\r\n"
+    )
+    .unwrap();
+    let mut head = Vec::new();
+    while !head.ends_with(b"\r\n\r\n") {
+        let mut byte = [0];
+        socket.read_exact(&mut byte).unwrap();
+        head.push(byte[0]);
+    }
+    let expected = if range.is_empty() { "200" } else { "206" };
+    assert!(
+        String::from_utf8(head)
+            .unwrap()
+            .starts_with(&format!("HTTP/1.1 {expected}"))
+    );
+    socket
 }
 
 fn read_request(socket: &mut TcpStream) -> Option<String> {

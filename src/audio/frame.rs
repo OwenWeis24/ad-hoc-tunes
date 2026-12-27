@@ -20,9 +20,10 @@ impl Frame {
     }
 }
 
+/// The inverse of dividing by 32768, so 16-bit sources pass through unchanged.
 /// Out-of-range input saturates; NaN becomes silence.
 fn to_i16(sample: f32) -> i16 {
-    (sample.clamp(-1.0, 1.0) * f32::from(i16::MAX)).round() as i16
+    (sample * 32_768.0).round() as i16
 }
 
 #[cfg(test)]
@@ -34,13 +35,20 @@ mod tests {
         for (input, expected) in [
             (0.0, 0),
             (1.0, i16::MAX),
-            (-1.0, -i16::MAX),
+            (-1.0, i16::MIN),
             (9.0, i16::MAX),
-            (f32::NEG_INFINITY, -i16::MAX),
+            (f32::NEG_INFINITY, i16::MIN),
             (f32::NAN, 0),
             (0.5, 16_384),
         ] {
             assert_eq!(to_i16(input), expected, "{input}");
+        }
+    }
+
+    #[test]
+    fn every_16_bit_sample_survives() {
+        for sample in i16::MIN..=i16::MAX {
+            assert_eq!(to_i16(f32::from(sample) / 32_768.0), sample);
         }
     }
 
@@ -50,6 +58,6 @@ mod tests {
             left: 1.0,
             right: -1.0,
         };
-        assert_eq!(frame.to_s16le(), [0xff, 0x7f, 0x01, 0x80]);
+        assert_eq!(frame.to_s16le(), [0xff, 0x7f, 0x00, 0x80]);
     }
 }

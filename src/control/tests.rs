@@ -20,7 +20,7 @@ fn files_to(destination: Destination) -> Route {
 /// Stands in for the engines: tracks which sessions are really running.
 #[derive(Clone, Default)]
 struct World {
-    live: Option<(SessionId, Route, Desired)>,
+    live: Option<(SessionId, Route, usize, Desired)>,
 }
 
 impl World {
@@ -34,16 +34,17 @@ impl World {
                 Effect::Launch {
                     session,
                     route,
+                    track,
                     desired,
                     ..
                 } => {
                     assert!(self.live.is_none(), "two sessions would play at once");
-                    self.live = Some((session, route, desired));
+                    self.live = Some((session, route, track, desired));
                 }
                 Effect::SetDesired(session, desired) => {
                     let live = self.live.as_mut().expect("command to nothing");
                     assert_eq!(live.0, session, "command to the wrong session");
-                    live.2 = desired;
+                    live.3 = desired;
                 }
             }
         }
@@ -53,7 +54,7 @@ impl World {
         let expected = control
             .playback()
             .filter(|p| !matches!(p.observed, Observed::Failed(_)))
-            .map(|p| (p.session, p.route.clone(), p.desired));
+            .map(|p| (p.session, p.route.clone(), p.track, p.desired));
         assert_eq!(self.live, expected);
     }
 }
@@ -64,12 +65,15 @@ fn explore(control: &Control, world: &World, seen: &[SessionId], depth: u32, vis
         return;
     }
     let commands = [
-        Command::Start(files_to(local())),
-        Command::Start(Route::new(Source::Spotify, speaker()).unwrap()),
+        Command::Start(files_to(local()), 3),
+        Command::Start(Route::new(Source::Spotify, speaker()).unwrap(), 1),
         Command::SwitchDestination(speaker()),
         Command::SwitchDestination(connect()),
         Command::SetDesired(Desired::Playing),
         Command::SetDesired(Desired::Paused),
+        Command::Next,
+        Command::Previous,
+        Command::Seek(Duration::from_secs(9)),
         Command::Stop,
     ];
     for command in commands {
@@ -91,9 +95,10 @@ fn explore(control: &Control, world: &World, seen: &[SessionId], depth: u32, vis
         for kind in [
             EventKind::Playing,
             EventKind::Paused,
-            EventKind::Position(7),
+            EventKind::Position(Duration::from_secs(7)),
             EventKind::Failed("x".into()),
             EventKind::Ended,
+            EventKind::Unplayable,
         ] {
             let (mut control, mut world) = (control.clone(), world.clone());
             let before = control.playback().cloned();
@@ -121,11 +126,13 @@ fn every_short_history_keeps_one_session_and_ignores_stale_events() {
 #[test]
 fn switching_output_keeps_position_and_pause() {
     let mut control = Control::default();
-    control.command(Command::Start(files_to(local()))).unwrap();
+    control
+        .command(Command::Start(files_to(local()), 1))
+        .unwrap();
     let first = control.playback().unwrap().session;
     control.event(Event {
         session: first,
-        kind: EventKind::Position(44_100),
+        kind: EventKind::Position(Duration::from_secs(61)),
     });
     control
         .command(Command::SetDesired(Desired::Paused))
@@ -143,8 +150,9 @@ fn switching_output_keeps_position_and_pause() {
             Effect::Launch {
                 session: second,
                 route: files_to(speaker()),
+                track: 0,
                 desired: Desired::Paused,
-                from_frame: 44_100,
+                from: Duration::from_secs(61),
             },
         ]
     );
@@ -153,11 +161,61 @@ fn switching_output_keeps_position_and_pause() {
 #[test]
 fn impossible_switch_leaves_playback_running() {
     let mut control = Control::default();
-    control.command(Command::Start(files_to(local()))).unwrap();
+    control
+        .command(Command::Start(files_to(local()), 1))
+        .unwrap();
     let before = control.playback().cloned();
     assert_eq!(
         control.command(Command::SwitchDestination(connect())),
         Err(RouteError::ConnectNeedsSpotify)
     );
     assert_eq!(control.playback().cloned(), before);
+}
+
+#[test]
+fn the_queue_keeps_its_order_and_forgets_unplayable_tracks() {
+    let mut control = Control::default();
+    let command = |control: &mut Control, command| {
+        control.command(command).unwrap();
+        control.playback().map(|p| p.track)
+    };
+    let event = |control: &mut Control, kind| {
+        let session = control.playback().unwrap().session;
+        control.event(Event { session, kind });
+        control.playback().map(|p| p.track)
+    };
+    let start = Command::Start(files_to(speaker()), 4);
+    assert_eq!(command(&mut control, start.clone()), Some(0));
+    assert_eq!(command(&mut control, Command::Previous), Some(0));
+    assert_eq!(event(&mut control, EventKind::Unplayable), Some(1));
+    assert_eq!(event(&mut control, EventKind::Ended), Some(2));
+    assert_eq!(event(&mut control, EventKind::Unplayable), Some(3));
+    assert_eq!(command(&mut control, Command::Previous), Some(1));
+    assert_eq!(command(&mut control, Command::Previous), Some(1));
+    assert_eq!(command(&mut control, Command::Next), Some(3));
+    assert_eq!(event(&mut control, EventKind::Ended), None);
+
+    command(&mut control, start);
+    assert_eq!(event(&mut control, EventKind::Failed("x".into())), Some(0));
+    assert_eq!(command(&mut control, Command::Next), Some(1));
+}
+
+#[test]
+fn seeking_keeps_the_track_and_pause_but_skipping_plays() {
+    let mut control = Control::default();
+    for command in [
+        Command::Start(files_to(speaker()), 2),
+        Command::SetDesired(Desired::Paused),
+        Command::Seek(Duration::from_secs(30)),
+    ] {
+        control.command(command).unwrap();
+    }
+    let playback = control.playback().unwrap();
+    assert_eq!((playback.track, playback.desired), (0, Desired::Paused));
+    assert_eq!(playback.position, Duration::from_secs(30));
+
+    control.command(Command::Next).unwrap();
+    let playback = control.playback().unwrap();
+    assert_eq!((playback.track, playback.desired), (1, Desired::Playing));
+    assert_eq!(playback.position, Duration::ZERO);
 }

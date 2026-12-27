@@ -1,6 +1,7 @@
 use std::hash::{BuildHasher, RandomState};
 use std::io::{self, Read, Write};
 use std::net::{IpAddr, Ipv4Addr, Shutdown, SocketAddr, SocketAddrV4, TcpListener, TcpStream};
+use std::ops::Range;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
@@ -12,10 +13,12 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(2);
 /// How often a blocked write looks at the stop flag.
 const TICK: Duration = Duration::from_millis(100);
 
-/// Writes the complete resource, from its first byte, on every call.
-pub type WriteBody = dyn Fn(&mut dyn Write) -> io::Result<()> + Send + Sync;
+/// Writes the resource from the given byte to its end. Every call must produce
+/// the same bytes for the same position.
+pub type WriteBody = dyn Fn(u64, &mut dyn Write) -> io::Result<()> + Send + Sync;
 
-/// Serves one WAV resource of known length to one receiver. The receiver sets
+/// Serves one WAV resource of known length to one receiver, whole or from any
+/// byte on, as a speaker may ask after a pause. The receiver sets
 /// the pace: a full socket blocks only its own connection thread. Dropping the
 /// server ends every connection.
 pub struct StreamServer {
@@ -83,7 +86,7 @@ impl StreamServer {
             .then(|| self.shared.sent.load(Ordering::Relaxed))
     }
 
-    /// Whether the whole resource was sent at least once and the receiver did
+    /// Whether the resource was sent up to its end at least once and the receiver did
     /// not hang up with part of it unread.
     pub fn completed(&self) -> bool {
         self.shared.completed.load(Ordering::Acquire) > 0
@@ -150,33 +153,74 @@ fn serve(socket: &TcpStream, shared: &Shared) -> io::Result<()> {
     let (method, path) = (words.next(), words.next());
     let mut out = Out { socket, shared };
 
-    let status = match (method, path) {
-        (_, Some(path)) if path != shared.path => "404 Not Found",
-        (Some("GET" | "HEAD"), Some(_)) => "200 OK",
-        _ => "405 Method Not Allowed",
+    let length = shared.length;
+    let (status, range) = match (method, path) {
+        (_, Some(path)) if path != shared.path => ("404 Not Found", None),
+        (Some("GET" | "HEAD"), Some(_)) => match requested_range(&request, length) {
+            None => ("200 OK", Some(0..length)),
+            Some(Some(range)) => ("206 Partial Content", Some(range)),
+            Some(None) => ("416 Range Not Satisfiable", None),
+        },
+        _ => ("405 Method Not Allowed", None),
     };
-    if status != "200 OK" {
-        return out.write_all(
-            format!("HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
-                .as_bytes(),
-        );
+    let mut head = format!("HTTP/1.1 {status}\r\nConnection: close\r\n");
+    match &range {
+        Some(range) => {
+            head += &format!(
+                "Content-Type: audio/wav\r\nAccept-Ranges: bytes\r\nContent-Length: {}\r\n",
+                range.end - range.start
+            );
+            if status.starts_with("206") {
+                let last = range.end - 1;
+                head += &format!("Content-Range: bytes {}-{last}/{length}\r\n", range.start);
+            }
+        }
+        None if status.starts_with("416") => {
+            head += &format!("Content-Length: 0\r\nContent-Range: bytes */{length}\r\n");
+        }
+        None => head += "Content-Length: 0\r\n",
     }
-    out.write_all(
-        format!(
-            "HTTP/1.1 200 OK\r\nContent-Type: audio/wav\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-            shared.length
-        )
-        .as_bytes(),
-    )?;
-    if method == Some("GET") {
-        shared.opened.store(true, Ordering::Release);
-        (shared.body)(&mut Counted(out))?;
+    out.write_all((head + "\r\n").as_bytes())?;
+
+    let Some(range) = range.filter(|_| method == Some("GET")) else {
+        return Ok(());
+    };
+    shared.opened.store(true, Ordering::Release);
+    let mut body = Body {
+        out,
+        left: range.end - range.start,
+    };
+    let result = (shared.body)(range.start, &mut body);
+    if body.left > 0 {
+        return result.and(Err(io::ErrorKind::UnexpectedEof.into()));
+    }
+    if range.end == length {
         shared.completed.fetch_add(1, Ordering::Release);
         if hung_up_early(socket, shared) {
             shared.completed.fetch_sub(1, Ordering::Release);
         }
     }
     Ok(())
+}
+
+/// The bytes asked for by a `Range` header: `None` without a usable one, which
+/// means everything, and `Some(None)` if it lies outside the resource.
+fn requested_range(request: &str, length: u64) -> Option<Option<Range<u64>>> {
+    let (_, value) = request
+        .lines()
+        .skip(1)
+        .filter_map(|line| line.split_once(':'))
+        .find(|(name, _)| name.trim().eq_ignore_ascii_case("range"))?;
+    // Several ranges at once would need a multipart answer. HTTP allows
+    // ignoring the header instead.
+    let (first, last) = value.trim().strip_prefix("bytes=")?.split_once('-')?;
+    let range = match (first.parse::<u64>(), last.parse::<u64>()) {
+        (Ok(first), Ok(last)) if first <= last => first..last.saturating_add(1).min(length),
+        (Ok(first), Err(_)) if last.is_empty() => first..length,
+        (Err(_), Ok(count)) if first.is_empty() => length.saturating_sub(count)..length,
+        _ => return None,
+    };
+    Some((!range.is_empty()).then_some(range))
 }
 
 /// Waits for the receiver to close. The kernel resets the connection if it does
@@ -203,7 +247,7 @@ fn hung_up_early(mut socket: &TcpStream, shared: &Shared) -> bool {
     false
 }
 
-/// Returns the request line, after reading up to the end of the headers.
+/// Returns the request line and headers.
 fn read_request(mut socket: &TcpStream) -> io::Result<String> {
     let mut request = Vec::new();
     let mut block = [0; 1024];
@@ -214,8 +258,7 @@ fn read_request(mut socket: &TcpStream) -> io::Result<String> {
         }
         request.extend_from_slice(&block[..read]);
     }
-    let line = request.split(|byte| *byte == b'\r').next();
-    Ok(String::from_utf8_lossy(line.unwrap_or_default()).into_owned())
+    Ok(String::from_utf8_lossy(&request).into_owned())
 }
 
 /// A socket whose writes wait for the receiver but give up on shutdown.
@@ -246,15 +289,24 @@ impl Write for Out<'_> {
     }
 }
 
-struct Counted<'a>(Out<'a>);
+/// Counts what is sent and refuses anything beyond the requested range.
+struct Body<'a> {
+    out: Out<'a>,
+    left: u64,
+}
 
-impl Write for Counted<'_> {
+impl Write for Body<'_> {
+    /// Returns 0 once the range is complete, which ends the caller's writing.
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        let written = self.0.write(bytes)?;
-        self.0
-            .shared
-            .sent
-            .fetch_add(written as u64, Ordering::Relaxed);
+        let fitting = usize::try_from(self.left).unwrap_or(usize::MAX);
+        let bytes = &bytes[..bytes.len().min(fitting)];
+        if bytes.is_empty() {
+            return Ok(0);
+        }
+        let written = self.out.write(bytes)?;
+        self.left -= written as u64;
+        let sent = &self.out.shared.sent;
+        sent.fetch_add(written as u64, Ordering::Relaxed);
         Ok(written)
     }
 
@@ -282,7 +334,12 @@ mod tests {
     const HERE: Ipv4Addr = Ipv4Addr::LOCALHOST;
 
     fn server(receiver: Ipv4Addr, length: usize) -> StreamServer {
-        let body = move |out: &mut dyn Write| out.write_all(&vec![7; length]);
+        let body = move |from: u64, out: &mut dyn Write| {
+            let bytes: Vec<u8> = (from as usize..length)
+                .map(|i| b'a' + (i % 26) as u8)
+                .collect();
+            out.write_all(&bytes)
+        };
         let address = SocketAddrV4::new(HERE, 0);
         StreamServer::start(address, receiver, length as u64, Box::new(body)).unwrap()
     }
@@ -308,8 +365,51 @@ mod tests {
         assert_eq!(server.sent_bytes(), None, "only a GET takes the stream");
 
         let got = ask(&server, &format!("GET {path} HTTP/1.1\r\n\r\n"));
-        assert!(got.ends_with(&"\x07".repeat(1000)));
+        assert!(got.ends_with("jkl") && got.len() > 1000);
         assert_eq!(server.sent_bytes(), Some(1000));
+    }
+
+    #[test]
+    fn serves_any_part_of_the_stream() {
+        let server = server(HERE, 1000);
+        let part = |range: &str| {
+            let path = &server.shared.path;
+            let request = format!("GET {path} HTTP/1.1\r\nHost: x\r\nrange: {range}\r\n\r\n");
+            let answer = ask(&server, &request);
+            let (head, body) = answer.split_once("\r\n\r\n").unwrap();
+            assert!(head.contains(&format!("Content-Length: {}", body.len())));
+            (head.to_owned(), body.to_owned())
+        };
+        for (range, answered, body) in [
+            ("bytes=26-28", "26-28/1000", "abc"),
+            ("bytes=997-", "997-999/1000", "jkl"),
+            ("bytes=998-5000", "998-999/1000", "kl"),
+            ("bytes=-1", "999-999/1000", "l"),
+        ] {
+            let before = server.completed();
+            let (head, got) = part(range);
+            assert!(head.starts_with("HTTP/1.1 206"), "{head}");
+            assert!(head.contains(&format!("Content-Range: bytes {answered}")));
+            assert_eq!(got, body);
+            assert!(before || server.completed() == (range != "bytes=26-28"));
+        }
+        let (head, _) = part("bytes=1000-");
+        assert!(head.starts_with("HTTP/1.1 416") && head.contains("bytes */1000"));
+        for ignored in ["bytes=5-2", "bytes=0-1,5-6", "lines=1-2", "bytes=-"] {
+            let (head, body) = part(ignored);
+            assert!(head.starts_with("HTTP/1.1 200"), "{ignored}: {head}");
+            assert_eq!(body.len(), 1000);
+        }
+    }
+
+    #[test]
+    fn a_body_that_ends_too_soon_is_not_complete() {
+        let body = |_, out: &mut dyn Write| out.write_all(b"short");
+        let address = SocketAddrV4::new(HERE, 0);
+        let server = StreamServer::start(address, HERE, 1000, Box::new(body)).unwrap();
+        let path = &server.shared.path;
+        assert!(ask(&server, &format!("GET {path} HTTP/1.1\r\n\r\n")).ends_with("short"));
+        assert!(!server.completed());
     }
 
     #[test]

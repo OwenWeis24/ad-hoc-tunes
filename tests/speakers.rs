@@ -7,10 +7,11 @@ use std::ops::ControlFlow;
 use std::process::{Command, Output};
 use std::time::{Duration, Instant};
 
+use ad_hoc_tunes::cast::{Failure, Timing};
 use ad_hoc_tunes::discovery::Search;
 use ad_hoc_tunes::sonos::{Error, find, household};
 use ad_hoc_tunes::stream::Delivery;
-use ad_hoc_tunes::tone_stream::{Failure, Timing, stream_tone};
+use ad_hoc_tunes::tone_stream::stream_tone;
 use mock::{Behaviour, Mock, group, member, ssdp, ssdp_reply};
 
 const FAST: Timing = Timing {
