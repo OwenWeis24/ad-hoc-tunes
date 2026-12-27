@@ -7,7 +7,7 @@
 | Synthetic PCM through ring and encoder to WAV | implemented, verified |
 | Playback state machine | implemented, verified against a model; not connected to engines |
 | Sonos search, listing by typed IP, choice by name or IP | implemented, verified against a simulated speaker |
-| Test tone streamed to a Sonos group | implemented, verified against a simulated speaker; **not yet tried on a real one** |
+| Test tone streamed to a Sonos group | implemented, verified against a simulated speaker; heard on a real Sonos from a Raspberry Pi 4 |
 | Generic UPnP renderers, live streams, reconnection, volume readback | not implemented |
 | Local files, local output, system capture | not implemented |
 | Spotify | not implemented; native playback may be blocked, see DECISIONS.md |
@@ -15,8 +15,13 @@
 
 ## Evidence for network output, 2026-12-27
 
-Same environment as below. The speaker is simulated, so none of this shows how a
-real Sonos behaves.
+**On real hardware:** the Director ran it on a 64-bit Raspberry Pi 4 and reported that
+the test tone played on their Sonos "almost instantly". This is a listening
+observation. Start delay was not measured, and the command output, search result,
+speaker model and exact revision were not recorded.
+
+The checks below use the same environment as the foundation evidence and a simulated
+speaker, so they do not show how a real Sonos behaves.
 
 | Check | Result |
 |---|---|
@@ -59,9 +64,9 @@ rustc 1.100.1.
 
 | Check | Why |
 |---|---|
-| Real Sonos speaker, audible output | none reachable from the development machine; `stream-tone` is the test to run |
+| Real Sonos: groups, stereo pairs, interruption, measured start delay | only one successful tone has been reported |
 | WSL2 streaming, and any success with mirrored networking | needs a Windows PC; the README steps come from Microsoft's documentation |
-| Raspberry Pi 4, 64-bit | the Director's main test machine from 2026-12-27; no results yet. CI builds and tests on ARM64 Ubuntu, which says nothing about its timing, Raspberry Pi OS or real speakers |
+| Raspberry Pi 4: test suite, timing, CPU, memory | only the test tone has been reported from it. CI builds and tests on ARM64 Ubuntu, which says nothing about its timing, Raspberry Pi OS or real speakers |
 | Local audible output, microphone, Spotify account | no hardware or account, and no code yet |
 | Latency, CPU and memory targets | nothing real-time runs yet, so there is nothing meaningful to measure |
 

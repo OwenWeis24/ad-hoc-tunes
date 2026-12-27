@@ -4,8 +4,8 @@ A Linux-first music TUI, written in Rust, that will play Spotify, local files
 and system audio to local devices and to Sonos/UPnP speakers.
 
 **Status: early.** The binary can list Sonos speakers and play a test tone on one
-you choose. It cannot play music or show an interface yet, and streaming has only
-been tested against a simulated speaker. The capability table in
+you choose; that has been heard on a real Sonos from a Raspberry Pi 4. It cannot play
+music or show an interface yet. The capability table in
 [docs/VERIFICATION.md](docs/VERIFICATION.md) is the current truth.
 
 ## Test on a Raspberry Pi 4
