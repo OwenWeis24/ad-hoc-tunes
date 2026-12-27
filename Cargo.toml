@@ -1,0 +1,37 @@
+[workspace]
+members = ["xtask"]
+
+[workspace.package]
+edition = "2024"
+rust-version = "1.100"
+publish = false
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+unused_must_use = "deny"
+
+[workspace.lints.clippy]
+all = { level = "deny", priority = -1 }
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+todo = "deny"
+unimplemented = "deny"
+dbg_macro = "deny"
+
+[package]
+name = "ad-hoc-tunes"
+version = "0.1.0"
+description = "Linux-first music TUI with local and network audio output"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+rtrb = "0.4.1"
+
+[profile.release]
+debug = "line-tables-only"
