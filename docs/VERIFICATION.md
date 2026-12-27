@@ -24,7 +24,7 @@ Sonos pauses, resumes or reports its position.
 | Check | Result |
 |---|---|
 | Tests, macOS | PASS, 68 of 68 (66 in the package, 2 in `xtask`); `cargo xtask verify --strict` passes all 7 checks |
-| CI on native x86_64 and ARM64 Ubuntu runners | NOT_RUN yet for this revision |
+| CI on native x86_64 and ARM64 Ubuntu runners | PASS, all 7 checks on both, revision `3b85787`, [run 52060920483](https://github.com/OwenWeis24/ad-hoc-tunes/actions/runs/52060920483) |
 | Decoded audio against the original signal, 8 files | PASS: aligned to the frame; FLAC and ALAC within 16-bit rounding |
 | Reading from 4 positions against reading from the start | PASS: identical, Opus within 16-bit rounding |
 | Received stream against the file, across pause, reconnect and seek | PASS: byte for byte |
