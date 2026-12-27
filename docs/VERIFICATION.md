@@ -22,6 +22,7 @@ rustc 1.100.1.
 | `cargo xtask verify --strict` | PASS, all 7 checks |
 | Tests, x86_64 | PASS, 19 of 19 (17 in the package, 2 in `xtask`) |
 | Package tests, ARM64 under QEMU 8.2.2 | PASS, 17 of 17 |
+| CI on native x86_64 and ARM64 runners, revision `114ebb4` | PASS, [run 52046344885](https://github.com/OwenWeis24/ad-hoc-tunes/actions/runs/52046344885) |
 | State-machine exploration | PASS, 122,453 histories |
 | Mutation: remove the stale-session check | the exploration test fails, as it should |
 | Release binary size, x86_64 | 352,096 bytes stripped; 4,576,000 with line tables |
@@ -30,8 +31,7 @@ rustc 1.100.1.
 
 | Check | Why |
 |---|---|
-| Real ARM64 hardware (Raspberry Pi) | none available; emulation proves instructions, not timing |
-| CI workflow | runs on pull requests and `master`; it has not run yet |
+| Raspberry Pi | none available; other ARM64 results say nothing about its timing |
 | Audible output, Sonos, microphone, Spotify account | no hardware or account, and no code yet |
 | Latency, CPU and memory targets | nothing real-time runs yet, so there is nothing meaningful to measure |
 
