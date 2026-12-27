@@ -61,7 +61,7 @@ rustc 1.100.1.
 |---|---|
 | Real Sonos speaker, audible output | none reachable from the development machine; `stream-tone` is the test to run |
 | WSL2 streaming, and any success with mirrored networking | needs a Windows PC; the README steps come from Microsoft's documentation |
-| Raspberry Pi | none available; other ARM64 results say nothing about its timing |
+| Raspberry Pi 4, 64-bit | the Director's main test machine from 2026-12-27; no results yet. CI builds and tests on ARM64 Ubuntu, which says nothing about its timing, Raspberry Pi OS or real speakers |
 | Local audible output, microphone, Spotify account | no hardware or account, and no code yet |
 | Latency, CPU and memory targets | nothing real-time runs yet, so there is nothing meaningful to measure |
 

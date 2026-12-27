@@ -8,43 +8,87 @@ you choose. It cannot play music or show an interface yet, and streaming has onl
 been tested against a simulated speaker. The capability table in
 [docs/VERIFICATION.md](docs/VERIFICATION.md) is the current truth.
 
-## Build and run
+## Test on a Raspberry Pi 4
 
-Needs [rustup](https://rustup.rs) and a C linker (`apt install build-essential`).
-`rust-toolchain.toml` selects the compiler. No system audio libraries are needed yet.
+The main test path. It needs 64-bit Raspberry Pi OS, on the same network as the
+speakers. You do not need to know a speaker's IP address.
 
-```sh
-cargo build --release --locked
-./target/release/ad-hoc-tunes test-tone /tmp/tone.wav 2
-```
+1. Check that the system is 64-bit. This must print `arm64`:
 
-`test-tone` refuses to overwrite an existing file. Exit codes: 0 success,
-1 failure, 2 wrong arguments.
+   ```sh
+   dpkg --print-architecture
+   ```
 
-## Sonos speakers
+   `uname -m` is not enough: a 32-bit system can run a 64-bit kernel.
+
+2. Install the build tools and [rustup](https://rustup.rs):
+
+   ```sh
+   sudo apt update && sudo apt install -y build-essential git curl
+   curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
+   . "$HOME/.cargo/env"
+   ```
+
+3. Download and build. The first build also downloads the compiler version that
+   `rust-toolchain.toml` names:
+
+   ```sh
+   git clone https://github.com/OwenWeis24/ad-hoc-tunes
+   cd ad-hoc-tunes
+   cargo build --release --locked
+   ```
+
+4. Find the speakers. This lists each one's IP address and room name:
+
+   ```sh
+   ./target/release/ad-hoc-tunes speakers
+   ```
+
+5. Check the speaker's volume, then play 10 seconds of tone using a name from that list:
+
+   ```sh
+   ./target/release/ad-hoc-tunes stream-tone "Gallery"
+   ```
+
+To update later: `git pull && cargo build --release --locked`.
+
+## Commands
 
 ```sh
 ad-hoc-tunes speakers                    # search, then list IP addresses and names
-ad-hoc-tunes speakers 192.0.2.202        # no search: ask one speaker for all of them
-ad-hoc-tunes stream-tone Gallery         # 10 seconds of tone, by name
-ad-hoc-tunes stream-tone 192.0.2.202 30  # 30 seconds, by IP address
+ad-hoc-tunes speakers <ip>               # no search: ask one speaker for all of them
+ad-hoc-tunes stream-tone <name> [secs]   # 3 to 600 seconds of tone, default 10
+ad-hoc-tunes stream-tone <ip> [secs]     # the same, without a search
+ad-hoc-tunes test-tone /tmp/tone.wav 2   # write the tone to a file instead
 ```
 
 `stream-tone` replaces what the speaker is playing and does not restore it. It
-leaves the volume alone, so check that first. A grouped speaker plays on its whole
-group. Ctrl-C ends the program without telling the speaker to stop; it runs out of
-audio on its own.
+leaves the volume alone. A grouped speaker plays on its whole group. Ctrl-C ends the
+program without telling the speaker to stop; it runs out of audio on its own.
 
-The speaker connects back to this machine. A firewall must allow, from the speaker:
+`test-tone` refuses to overwrite an existing file. Exit codes: 0 success, 1 failure,
+2 wrong arguments.
 
-| Port | For |
+## When it does not work
+
+The speaker connects back to this machine. If you have set up a firewall, it must
+allow, from the speaker, TCP 5901 (or `--port`) for the audio and UDP 5901 for search
+replies. If another program holds UDP 5901, the search uses a random port instead.
+
+An empty search prints one line per network it tried:
+
+| What you see | Likely cause |
 |---|---|
-| TCP 5901, or `--port` | the audio stream |
-| UDP 5901 | search replies; not needed when you type an IP address |
+| Your LAN address, requests sent, 0 replies | the speakers are on another network, such as a guest Wi-Fi; a firewall blocks replies; or the router or Wi-Fi does not pass multicast |
+| `failed: ...` | the system refused the request; the reason follows |
+| Your LAN is not listed | not connected to it, or a VPN has taken over |
+| `cannot listen on ...:5901` | another program uses the port, such as SWYH-RS or a VNC desktop: stop it or add `--port 5902` |
+| "accepted ... but never connected" | something blocks the speaker's connection to this machine |
 
-If another program holds UDP 5901, the search uses a random port instead.
+If the search keeps failing, `speakers <ip>` skips it, and one speaker lists all the
+others. The Sonos app shows an address under the system's "About" page.
 
-### Testing from WSL2
+## Testing from WSL2 instead
 
 These steps follow Microsoft's
 [WSL networking page](https://learn.microsoft.com/en-us/windows/wsl/networking) and
@@ -75,25 +119,11 @@ work there, but streaming should not. Mirrored networking needs Windows 11 22H2 
 To undo: remove the line from `.wslconfig` and run
 `Remove-NetFirewallHyperVRule -Name AdHocTunesTcp` and the same for `AdHocTunesUdp`.
 
-### When the search finds nothing
-
-`speakers <ip>` with an address from the Sonos app skips the search, and one speaker
-lists all the others. An empty search prints one line per network it tried:
-
-| What you see | Likely cause |
-|---|---|
-| Only a `172.16.x.x` to `172.31.x.x` address, in WSL | still on NAT: `.wslconfig` was not picked up, or WSL was not restarted |
-| Your LAN address, requests sent, 0 replies | replies blocked by a firewall, or the router or Wi-Fi does not pass multicast |
-| Your LAN address, `failed: ...` | the system refused the request; the reason follows |
-| Your LAN is not listed | the PC is on another network, or a VPN has taken over |
-| `speakers <ip>` gives no answer | wrong address, another network or a VPN |
-| "accepted ... but never connected" | the way back is blocked: mirrored mode or the TCP rule |
-
-To see whether the Windows rules exist, in PowerShell as administrator:
-`Get-NetFirewallHyperVRule -Name AdHocTunes*`. People report mixed results with
-multicast in mirrored mode ([discussion](https://github.com/microsoft/WSL/discussions/10614)),
-and one found that other Windows firewall policy overrode the WSL setting. If the
-rules are present and the search still finds nothing, use an IP address.
+A search that lists only a `172.16.x.x` to `172.31.x.x` address means WSL is still on
+NAT. People report mixed results with multicast in mirrored mode
+([discussion](https://github.com/microsoft/WSL/discussions/10614)), and one found that
+other Windows firewall policy overrode the WSL setting.
+`Get-NetFirewallHyperVRule -Name AdHocTunes*` shows whether the two rules exist.
 
 ## Verify
 

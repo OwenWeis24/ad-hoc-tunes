@@ -34,7 +34,7 @@ const PORT: u16 = 5901;
 
 const NOTHING_FOUND: &str = "\
 no Sonos speakers found. If you know one speaker's IP, try `ad-hoc-tunes speakers <ip>`:
-it needs no search and lists every speaker. See \"When the search finds nothing\" in README.md.";
+it needs no search and lists every speaker. See \"When it does not work\" in README.md.";
 
 type Outcome = Result<(), Box<dyn Error>>;
 
