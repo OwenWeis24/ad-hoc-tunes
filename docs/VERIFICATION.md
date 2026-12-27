@@ -6,13 +6,35 @@
 |---|---|
 | Synthetic PCM through ring and encoder to WAV | implemented, verified |
 | Playback state machine | implemented, verified against a model; not connected to engines |
-| Stream-evidence classification | implemented, unit-tested; no network code uses it yet |
-| Discovery, Sonos/UPnP, HTTP streaming | not implemented |
+| Sonos search, listing by typed IP, choice by name or IP | implemented, verified against a simulated speaker |
+| Test tone streamed to a Sonos group | implemented, verified against a simulated speaker; **not yet tried on a real one** |
+| Generic UPnP renderers, live streams, reconnection, volume readback | not implemented |
 | Local files, local output, system capture | not implemented |
 | Spotify | not implemented; native playback may be blocked, see DECISIONS.md |
 | Terminal interface, spectrum, artwork | not implemented |
 
-## Evidence, 2026-12-27
+## Evidence for network output, 2026-12-27
+
+Same environment as below. The speaker is simulated, so none of this shows how a
+real Sonos behaves.
+
+| Check | Result |
+|---|---|
+| `cargo xtask verify --strict` | PASS, all 7 checks |
+| Tests, x86_64 | PASS, 39 of 39 (37 in the package, 2 in `xtask`) |
+| Tone received by the simulated speaker | PASS, byte for byte equal to the `test-tone` file |
+| Real multicast between network namespaces, speaker on the non-default of two interfaces | PASS, found and streamed to by name |
+| Same, behind a stateful firewall with no rules | search finds nothing; typed IP lists the speaker; streaming reports "never connected" |
+| Same, with TCP and UDP 5901 allowed | PASS |
+| Release binary size, x86_64 | 1,253,784 bytes stripped (was 352,096); 9,625,352 with line tables |
+
+The namespace checks were run by hand; CI covers the rest with unicast on loopback.
+
+Defect found by the tests and fixed: a speaker that hung up early was reported as
+finished, because the unread audio had already reached the kernel's send buffer.
+The server now also checks how the receiver closed the connection.
+
+## Evidence for the foundation, 2026-12-27
 
 Environment: Ubuntu 24.04.5 virtual machine, x86_64, 4 cores, Linux 6.18.44,
 rustc 1.100.1.
@@ -31,8 +53,10 @@ rustc 1.100.1.
 
 | Check | Why |
 |---|---|
+| Real Sonos speaker, audible output | none reachable from the development machine; `stream-tone` is the test to run |
+| WSL2, mirrored or NAT | needs a Windows PC; the README steps come from Microsoft's documentation |
 | Raspberry Pi | none available; other ARM64 results say nothing about its timing |
-| Audible output, Sonos, microphone, Spotify account | no hardware or account, and no code yet |
+| Local audible output, microphone, Spotify account | no hardware or account, and no code yet |
 | Latency, CPU and memory targets | nothing real-time runs yet, so there is nothing meaningful to measure |
 
 ## ARM64 under emulation

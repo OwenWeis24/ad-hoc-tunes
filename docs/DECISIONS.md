@@ -42,6 +42,41 @@ player named. The cause is still visible in the 1.21.3 source. `src/bin/swyh-rs-
 when a player was given or remembered from an earlier run; otherwise a dry run
 exits without waiting. This was read in the source, not reproduced.
 
+## 6. Sonos: where the design comes from
+
+| Part | Source |
+|---|---|
+| Search, HTTP WAV, then explicit `SetAVTransportURI` and `Play`; coordinator targeting | The Director's requirements, section 5 (not in this repository) |
+| Plain `http://` URL with empty metadata | A real Sonos played this way through SoCo-CLI `play_uri` |
+| Search never depends on a chosen player | The SWYH-RS defect in decision 5 |
+| `GetZoneGroupState`, `Coordinator`, `Invisible`, `Satellite` | [SoCo](https://soco.readthedocs.io/en/v0.19/_modules/soco/core.html) and [sonor](https://docs.rs/crate/sonor/latest/source/src/speaker.rs), read as references |
+| Separate levels of delivery evidence | Our own |
+
+No code was copied. SWYH-RS answers range requests; we send the whole resource,
+which HTTP allows. Revisit that if a real speaker objects.
+
+## 7. Network dependencies
+
+| Crate | Why | Alternative |
+|---|---|---|
+| `ureq` 3.6.1, no default features | Bounded, time-limited HTTP to devices we do not trust | Hand-written client: chunked replies and total deadlines are easy to get wrong |
+| `roxmltree` 0.21.3 | XML with document type declarations refused | Text search: breaks on escaping and nesting |
+| `if-addrs` 0.16.0 | Interface list, over libc `getifaddrs` | Would need `unsafe`, which is denied |
+
+With their own dependencies that is 14 more crates. The server side is small
+enough to write on `std::net`. No async runtime: a search or a stream needs only a
+few threads. Revisit when Spotify, which needs tokio, arrives.
+
+`socket2` was not needed: on Linux, binding to an interface's address also sends
+multicast out of that interface.
+
+## 8. One fixed port, 5901
+
+Search replies (UDP) and the stream (TCP) use the same known number so that a
+firewall can allow them. A stateful firewall does not recognise a unicast reply to
+a multicast search, so a random port would need a much wider rule. It is also the
+port SWYH-RS used in the Director's setup, so the two cannot stream at once without `--port`.
+
 ## Open: native Spotify playback
 
 librespot's README warns that Spotify no longer gives audio keys to accounts

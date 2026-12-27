@@ -52,6 +52,28 @@ const LAYERS: &[Layer] = &[
         forbidden: &[],
     },
     Layer {
+        name: "discovery",
+        may_use: &["discovery"],
+        forbidden: &["println!"],
+    },
+    Layer {
+        name: "sonos",
+        may_use: &["sonos", "discovery", "stream", "domain"],
+        forbidden: &["println!"],
+    },
+    Layer {
+        name: "tone_stream",
+        may_use: &[
+            "tone_stream",
+            "sonos",
+            "stream",
+            "test_tone",
+            "audio",
+            "domain",
+        ],
+        forbidden: &["println!"],
+    },
+    Layer {
         name: "test_tone",
         may_use: &["test_tone", "stream", "audio", "domain"],
         forbidden: &[],

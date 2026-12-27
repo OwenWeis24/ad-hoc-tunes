@@ -1,0 +1,236 @@
+//! Discovery, selection and streaming against a simulated speaker.
+
+mod mock;
+
+use std::net::{Ipv4Addr, SocketAddrV4, TcpListener};
+use std::ops::ControlFlow;
+use std::process::{Command, Output};
+use std::time::{Duration, Instant};
+
+use ad_hoc_tunes::discovery::Search;
+use ad_hoc_tunes::sonos::{Error, find, household};
+use ad_hoc_tunes::stream::Delivery;
+use ad_hoc_tunes::tone_stream::{Failure, Timing, stream_tone};
+use mock::{Behaviour, Mock, group, member, ssdp, ssdp_reply};
+
+const FAST: Timing = Timing {
+    poll: Duration::from_millis(50),
+    start: Duration::from_millis(1500),
+    grace: Duration::from_secs(5),
+};
+
+fn gallery(behaviour: Behaviour) -> Mock {
+    Mock::start(behaviour, |here| {
+        group("R_1", &member("R_1", "Gallery", here, ""))
+    })
+}
+
+fn search(target: SocketAddrV4, window_ms: u64) -> Search {
+    Search {
+        interfaces: vec![Ipv4Addr::LOCALHOST],
+        target,
+        reply_port: 0,
+        window: Duration::from_millis(window_ms),
+    }
+}
+
+fn free_port() -> u16 {
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    listener.local_addr().unwrap().port()
+}
+
+fn stream(mock: &Mock) -> (Result<(), Failure>, Vec<Delivery>) {
+    let mut seen = Vec::new();
+    let result = stream_tone(mock.address, 0, 3, FAST, |delivery| seen.push(delivery));
+    (result, seen)
+}
+
+fn run(args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_ad-hoc-tunes"))
+        .args(args)
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn search_reports_each_speaker_once_without_naming_a_player() {
+    let mock = gallery(Behaviour::Normal);
+    let dead = SocketAddrV4::new(Ipv4Addr::LOCALHOST, free_port());
+    let target = ssdp(vec![
+        b"\xff\xfe garbage".to_vec(),
+        ssdp_reply(SocketAddrV4::new(Ipv4Addr::new(192, 0, 2, 9), 1400)),
+        ssdp_reply(dead),
+        ssdp_reply(mock.address),
+        ssdp_reply(mock.address),
+    ]);
+    let mut found = Vec::new();
+    let unreachable = find(&search(target, 1300), |speaker, _| {
+        found.push((speaker.room.clone(), speaker.address));
+        ControlFlow::Continue(())
+    })
+    .unwrap();
+    assert_eq!(found, [("Gallery".to_owned(), mock.address)]);
+    let failed: Vec<_> = unreachable.iter().map(|(address, _)| *address).collect();
+    assert_eq!(failed, [dead]);
+}
+
+#[test]
+fn a_silent_device_delays_nobody_and_a_match_ends_the_search() {
+    let mock = gallery(Behaviour::Normal);
+    // Accepts connections and never answers.
+    let silent = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let silent_address =
+        SocketAddrV4::new(Ipv4Addr::LOCALHOST, silent.local_addr().unwrap().port());
+    let target = ssdp(vec![ssdp_reply(silent_address), ssdp_reply(mock.address)]);
+    let start = Instant::now();
+    let mut first = None;
+    find(&search(target, 30_000), |_, _| {
+        first = Some(start.elapsed());
+        ControlFlow::Break(())
+    })
+    .unwrap();
+    assert!(first.unwrap() < Duration::from_secs(1));
+    assert!(start.elapsed() < Duration::from_secs(6));
+}
+
+#[test]
+fn an_unusable_interface_does_not_stop_the_others() {
+    let mock = gallery(Behaviour::Normal);
+    let mut search = search(ssdp(vec![ssdp_reply(mock.address)]), 400);
+    search.interfaces.insert(0, Ipv4Addr::new(192, 0, 2, 77));
+    let mut count = 0;
+    find(&search, |_, _| {
+        count += 1;
+        ControlFlow::Continue(())
+    })
+    .unwrap();
+    assert_eq!(count, 1);
+
+    search.interfaces.truncate(1);
+    assert!(find(&search, |_, _| ControlFlow::Continue(())).is_err());
+}
+
+#[test]
+fn an_address_that_is_not_a_sonos_player_is_an_error() {
+    let dead = SocketAddrV4::new(Ipv4Addr::LOCALHOST, free_port());
+    assert!(matches!(household(dead), Err(Error::Unreachable(_))));
+    let empty = Mock::start(Behaviour::Normal, |_| "<ZoneGroups/>".into());
+    assert!(matches!(household(empty.address), Err(Error::NotSonos(_))));
+}
+
+#[test]
+fn accepting_the_stream_is_not_streaming() {
+    let mock = gallery(Behaviour::NeverFetches);
+    let (result, seen) = stream(&mock);
+    assert!(
+        matches!(result, Err(Failure::NeverFetched { .. })),
+        "{result:?}"
+    );
+    assert_eq!(seen, [Delivery::AcceptedButNotFetched]);
+    assert_eq!(mock.actions(), ["SetAVTransportURI", "Play", "Stop"]);
+}
+
+#[test]
+fn failures_after_the_fetch_are_told_apart() {
+    let mock = gallery(Behaviour::FetchesWithoutPlaying);
+    let (result, _) = stream(&mock);
+    assert!(matches!(result, Err(Failure::NeverPlayed)), "{result:?}");
+
+    let mock = gallery(Behaviour::StopsEarly);
+    let (result, _) = stream(&mock);
+    assert!(matches!(result, Err(Failure::StoppedEarly)), "{result:?}");
+}
+
+#[test]
+fn a_refused_stream_reports_the_speakers_error_code() {
+    let mock = gallery(Behaviour::RefusesUri);
+    let (result, seen) = stream(&mock);
+    match result {
+        Err(Failure::Speaker(Error::Refused { action, code })) => {
+            assert_eq!((action, code.as_str()), ("SetAVTransportURI", "714"));
+        }
+        other => panic!("{other:?}"),
+    }
+    assert!(seen.is_empty());
+}
+
+#[test]
+fn other_music_started_meanwhile_is_left_alone() {
+    let mock = gallery(Behaviour::PlaysSomethingElse);
+    let (result, _) = stream(&mock);
+    assert!(matches!(result, Err(Failure::Replaced)), "{result:?}");
+    assert_eq!(mock.actions(), ["SetAVTransportURI", "Play"]);
+    assert_eq!(mock.state.lock().unwrap().transport, "PLAYING");
+}
+
+#[test]
+fn a_typed_ip_streams_the_exact_tone_through_the_group_coordinator() {
+    let coordinator = gallery(Behaviour::Normal);
+    let leader = coordinator.address;
+    let kitchen = Mock::start(Behaviour::Normal, |here| {
+        let members = member("R_1", "Gallery", leader, "") + &member("R_2", "Kitchen", here, "");
+        group("R_1", &members)
+    });
+    let typed = kitchen.address.to_string();
+
+    let listed = run(&["speakers", &typed]);
+    let text = String::from_utf8(listed.stdout).unwrap();
+    assert!(listed.status.success());
+    assert!(
+        text.contains(&format!("{leader}  Gallery  (grouped with Kitchen)\n")),
+        "{text}"
+    );
+    assert!(
+        text.contains(&format!("{typed}  Kitchen  (grouped with Gallery)\n")),
+        "{text}"
+    );
+
+    let port = free_port().to_string();
+    let output = run(&["stream-tone", &typed, "3", "--port", &port]);
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success(), "{output:?}");
+    assert!(text.contains("reports PLAYING"), "{text}");
+    assert!(text.contains("Its group will play too: Gallery"), "{text}");
+    assert!(kitchen.actions().is_empty());
+    assert_eq!(coordinator.actions(), ["SetAVTransportURI", "Play"]);
+
+    let state = coordinator.state.lock().unwrap();
+    assert!(state.uri.contains(&format!("127.0.0.1:{port}/stream/")));
+    let file = std::env::temp_dir().join(format!("ad-hoc-tunes-{}-ref.wav", std::process::id()));
+    assert!(
+        run(&["test-tone", file.to_str().unwrap(), "3"])
+            .status
+            .success()
+    );
+    let reference = std::fs::read(&file).unwrap();
+    std::fs::remove_file(&file).unwrap();
+    assert_eq!(reference.len(), 44 + 3 * 44_100 * 4);
+    assert!(
+        state.pulled == reference,
+        "the speaker received different bytes"
+    );
+}
+
+#[test]
+fn a_busy_port_fails_before_the_speaker_is_touched() {
+    let mock = gallery(Behaviour::Normal);
+    let taken = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let port = taken.local_addr().unwrap().port();
+    let result = stream_tone(mock.address, port, 3, FAST, |_| {});
+    assert!(matches!(result, Err(Failure::Listen(..))), "{result:?}");
+    assert!(mock.actions().is_empty());
+}
+
+#[test]
+fn bad_arguments_exit_with_usage() {
+    for args in [
+        &["speakers", "Gallery"][..],
+        &["stream-tone"],
+        &["stream-tone", "Gallery", "2"],
+        &["stream-tone", "Gallery", "601"],
+        &["stream-tone", "Gallery", "--port", "0"],
+        &["stream-tone", "Gallery", "5", "--port"],
+    ] {
+        assert_eq!(run(args).status.code(), Some(2), "{args:?}");
+    }
+}

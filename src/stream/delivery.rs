@@ -12,14 +12,15 @@ pub enum TransportState {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct RendererEvidence {
     pub uri_accepted: bool,
-    /// `None` until the receiver opens the stream; then the bytes it has taken.
+    /// `None` until the receiver opens the stream; then the bytes sent to it.
+    /// These can run ahead of what it has read by the socket's send buffer.
     pub pulled_bytes: Option<u64>,
     pub transport: Option<TransportState>,
 }
 
 /// What the evidence supports. No variant claims audible sound, because nothing
-/// on the network can prove it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// on the network can prove it. Ordered from weakest to strongest.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Delivery {
     Offered,
     AcceptedButNotFetched,
