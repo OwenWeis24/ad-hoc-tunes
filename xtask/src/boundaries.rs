@@ -1,0 +1,146 @@
+//! Textual check of the module dependency rules in docs/ARCHITECTURE.md. It
+//! catches ordinary mistakes; it does not parse Rust.
+
+use std::io;
+use std::path::Path;
+
+struct Layer {
+    name: &'static str,
+    may_use: &'static [&'static str],
+    forbidden: &'static [&'static str],
+}
+
+const LAYERS: &[Layer] = &[
+    Layer {
+        name: "domain",
+        may_use: &["domain"],
+        forbidden: &[
+            "std::fs",
+            "std::net",
+            "std::io",
+            "std::process",
+            "std::thread",
+        ],
+    },
+    Layer {
+        name: "audio",
+        may_use: &["audio", "domain"],
+        forbidden: &[
+            "std::fs",
+            "std::net",
+            "std::io",
+            "std::process",
+            "Mutex",
+            "RwLock",
+            "println!",
+        ],
+    },
+    Layer {
+        name: "control",
+        may_use: &["control", "domain"],
+        forbidden: &[
+            "std::fs",
+            "std::net",
+            "std::io",
+            "std::process",
+            "std::thread",
+        ],
+    },
+    Layer {
+        name: "stream",
+        may_use: &["stream", "audio", "domain"],
+        forbidden: &[],
+    },
+    Layer {
+        name: "test_tone",
+        may_use: &["test_tone", "stream", "audio", "domain"],
+        forbidden: &[],
+    },
+];
+
+/// Compose the layers, so they may use all of them.
+const ROOTS: &[&str] = &["lib", "main"];
+
+pub fn violations(src: &Path) -> io::Result<Vec<String>> {
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(src)? {
+        let path = entry?.path();
+        let name = path.file_stem().unwrap_or_default().to_string_lossy();
+        if ROOTS.contains(&name.as_ref()) {
+            continue;
+        }
+        match LAYERS.iter().find(|layer| layer.name == name) {
+            Some(layer) => scan(&path, layer, &mut found)?,
+            None => found.push(format!("{name}: no dependency rule for this module")),
+        }
+    }
+    found.sort();
+    Ok(found)
+}
+
+fn scan(path: &Path, layer: &Layer, found: &mut Vec<String>) -> io::Result<()> {
+    if path.is_dir() {
+        for entry in std::fs::read_dir(path)? {
+            scan(&entry?.path(), layer, found)?;
+        }
+        return Ok(());
+    }
+    for (index, line) in std::fs::read_to_string(path)?.lines().enumerate() {
+        for problem in problems(line, layer) {
+            found.push(format!("{}:{}: {problem}", path.display(), index + 1));
+        }
+    }
+    Ok(())
+}
+
+fn problems(line: &str, layer: &Layer) -> Vec<String> {
+    let mut found = Vec::new();
+    for (_, rest) in line
+        .match_indices("crate::")
+        .map(|(at, m)| line.split_at(at + m.len()))
+    {
+        let target: String = rest
+            .chars()
+            .take_while(|c| c.is_alphanumeric() || *c == '_')
+            .collect();
+        if target.is_empty() {
+            found.push("write one `crate::module` path per `use`".into());
+        } else if !layer.may_use.contains(&target.as_str()) {
+            found.push(format!("{} must not use {target}", layer.name));
+        }
+    }
+    for token in layer.forbidden {
+        if line.contains(token) {
+            found.push(format!("{} must not use {token}", layer.name));
+        }
+    }
+    found
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn audio(line: &str) -> usize {
+        let layer = LAYERS.iter().find(|l| l.name == "audio").unwrap();
+        problems(line, layer).len()
+    }
+
+    #[test]
+    fn rejects_forbidden_dependencies_and_accepts_allowed_ones() {
+        assert_eq!(audio("use crate::domain::SampleRate;"), 0);
+        assert_eq!(audio("use crate::stream::wav_header;"), 1);
+        assert_eq!(audio("use crate::{domain, stream};"), 1);
+        assert_eq!(audio("let x: std::sync::Mutex<u8>;"), 1);
+    }
+
+    #[test]
+    fn unlisted_module_is_reported() {
+        let dir = std::env::temp_dir().join(format!("boundaries-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("surprise.rs"), "").unwrap();
+        let found = violations(&dir);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(found.unwrap().len(), 1);
+    }
+}
