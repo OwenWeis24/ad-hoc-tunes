@@ -64,7 +64,7 @@ impl fmt::Display for Failure {
                     f,
                     "the speaker accepted {url} but never connected to it.\n\
                      A firewall or NAT is probably blocking the way back. \
-                     See \"When it does not work\" in README.md."
+                     See \"Troubleshooting\" in README.md."
                 )?;
                 match refused {
                     Some(ip) => write!(f, "\nA connection from {ip} was refused: not the speaker."),

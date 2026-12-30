@@ -110,7 +110,7 @@ const PORT: u16 = 5901;
 
 const NOTHING_FOUND: &str = "\
 no Sonos speakers found. If you know one speaker's IP, try `ad-hoc-tunes speakers <ip>`:
-it needs no search and lists every speaker. See \"When it does not work\" in README.md.";
+it needs no search and lists every speaker. See \"Troubleshooting\" in README.md.";
 
 const NO_COORDINATOR: &str = "the speaker's group has no reachable coordinator";
 
