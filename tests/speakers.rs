@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use ad_hoc_tunes::cast::{Failure, Timing};
 use ad_hoc_tunes::discovery::Search;
-use ad_hoc_tunes::sonos::{Error, find, household};
+use ad_hoc_tunes::sonos::{Error, GroupVolume, find, household};
 use ad_hoc_tunes::stream::Delivery;
 use ad_hoc_tunes::tone_stream::stream_tone;
 use mock::{Behaviour, Mock, group, member, ssdp, ssdp_reply};
@@ -245,4 +245,14 @@ fn bad_arguments_exit_with_usage() {
     ] {
         assert_eq!(run(args).status.code(), Some(2), "{args:?}");
     }
+}
+
+#[test]
+fn the_volume_of_a_group_is_read_and_changed_in_steps() {
+    let mock = gallery(Behaviour::Normal);
+    let volume = GroupVolume::new(mock.address);
+    assert_eq!(volume.get().unwrap(), 20);
+    assert_eq!(volume.change(2).unwrap(), 22);
+    assert_eq!(volume.change(-40).unwrap(), 0);
+    assert_eq!(volume.get().unwrap(), 0);
 }

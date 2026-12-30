@@ -20,7 +20,6 @@ pub enum Observed {
 pub struct Playback {
     pub session: SessionId,
     pub route: Route,
-    /// Which of the tracks given to `Command::Start` this is.
     pub track: usize,
     pub desired: Desired,
     pub observed: Observed,
@@ -29,9 +28,15 @@ pub struct Playback {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Command {
-    /// Plays this many tracks, numbered from 0, in order. A source without
-    /// tracks of its own counts as one.
-    Start(Route, usize),
+    /// Plays these tracks in this order, beginning at the given place in it. A
+    /// source without tracks of its own counts as one.
+    Start(Route, Vec<usize>, usize),
+    /// Changes what follows the current track, which plays on.
+    Order(Vec<usize>),
+    /// Whether the first track follows the last one.
+    Repeat(bool),
+    /// Plays one track of the queue. Ignored if it is not in there.
+    Play(usize),
     SwitchDestination(Destination),
     SetDesired(Desired),
     /// Plays the next track, or stops after the last one.
@@ -85,6 +90,7 @@ pub struct Control {
     playback: Option<Playback>,
     /// Tracks that may still be played, in order.
     queue: Vec<usize>,
+    repeat: bool,
 }
 
 impl Default for Control {
@@ -93,6 +99,7 @@ impl Default for Control {
             last_session: SessionId::FIRST,
             playback: None,
             queue: Vec::new(),
+            repeat: false,
         }
     }
 }
@@ -104,10 +111,24 @@ impl Control {
 
     pub fn command(&mut self, command: Command) -> Result<Vec<Effect>, RouteError> {
         Ok(match command {
-            Command::Start(route, tracks) => {
-                self.queue = (0..tracks).collect();
-                self.play(route, self.queue.first().copied(), Desired::Playing)
+            Command::Start(route, queue, first) => {
+                self.queue = queue;
+                self.play(route, self.queue.get(first).copied(), Desired::Playing)
             }
+            Command::Order(queue) => {
+                self.queue = queue;
+                Vec::new()
+            }
+            Command::Repeat(repeat) => {
+                self.repeat = repeat;
+                Vec::new()
+            }
+            Command::Play(track) => match &self.playback {
+                Some(current) if self.queue.contains(&track) => {
+                    self.play(current.route.clone(), Some(track), Desired::Playing)
+                }
+                _ => Vec::new(),
+            },
             Command::SwitchDestination(destination) => match &self.playback {
                 Some(current) if *current.route.destination() != destination => {
                     let route = Route::new(current.route.source(), destination)?;
@@ -135,7 +156,12 @@ impl Control {
             },
             Command::Previous => match &self.playback {
                 Some(current) => {
-                    let before = self.queue.iter().rfind(|track| **track < current.track);
+                    let place = self.place(current.track);
+                    let before = match place {
+                        Some(0) if self.repeat => self.queue.last(),
+                        Some(place) => place.checked_sub(1).and_then(|p| self.queue.get(p)),
+                        None => None,
+                    };
                     let track = before.copied().unwrap_or(current.track);
                     self.play(current.route.clone(), Some(track), Desired::Playing)
                 }
@@ -169,17 +195,30 @@ impl Control {
             kind @ (EventKind::Ended | EventKind::Unplayable) => {
                 let (route, track, desired) =
                     (current.route.clone(), current.track, current.desired);
+                let mut next = self.after(track);
                 if kind == EventKind::Unplayable {
                     self.queue.retain(|other| *other != track);
+                    next = next.filter(|next| *next != track);
                 }
-                return self.play(route, self.after(track), desired);
+                return self.play(route, next, desired);
             }
         }
         Vec::new()
     }
 
+    /// The track that follows the current one if nothing changes.
+    pub fn upcoming(&self) -> Option<usize> {
+        self.after(self.playback.as_ref()?.track)
+    }
+
     fn after(&self, track: usize) -> Option<usize> {
-        self.queue.iter().copied().find(|other| *other > track)
+        let next = self.place(track).map_or(0, |place| place + 1);
+        let first = self.queue.first().filter(|_| self.repeat);
+        self.queue.get(next).or(first).copied()
+    }
+
+    fn place(&self, track: usize) -> Option<usize> {
+        self.queue.iter().position(|other| *other == track)
     }
 
     /// Plays a track from its start, or stops if there is none.

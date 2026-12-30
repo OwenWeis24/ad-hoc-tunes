@@ -68,7 +68,17 @@ const LAYERS: &[Layer] = &[
     },
     Layer {
         name: "capture",
-        may_use: &["capture", "audio", "domain"],
+        may_use: &["capture", "pulse", "audio", "domain"],
+        forbidden: &["std::net", "println!"],
+    },
+    Layer {
+        name: "output",
+        may_use: &["output", "pulse", "audio", "domain"],
+        forbidden: &["std::net", "std::fs", "println!"],
+    },
+    Layer {
+        name: "pulse",
+        may_use: &["pulse", "audio"],
         forbidden: &["std::net", "println!"],
     },
     Layer {
@@ -79,7 +89,60 @@ const LAYERS: &[Layer] = &[
     Layer {
         name: "player",
         may_use: &[
-            "player", "cast", "control", "media", "stream", "audio", "domain",
+            "player", "cast", "control", "media", "output", "stream", "audio", "domain",
+        ],
+        forbidden: &["println!"],
+    },
+    Layer {
+        name: "visual",
+        may_use: &["visual", "audio", "domain"],
+        forbidden: &[
+            "std::fs",
+            "std::net",
+            "std::io",
+            "std::process",
+            "std::thread",
+        ],
+    },
+    Layer {
+        name: "wallpaper",
+        may_use: &["wallpaper", "visual"],
+        forbidden: &[
+            "std::fs",
+            "std::net",
+            "std::io",
+            "std::process",
+            "std::thread",
+        ],
+    },
+    Layer {
+        name: "detour",
+        may_use: &["detour", "pulse"],
+        forbidden: &["std::net", "println!"],
+    },
+    Layer {
+        name: "config",
+        may_use: &["config", "visual", "wallpaper"],
+        forbidden: &["std::net", "println!"],
+    },
+    Layer {
+        name: "tui",
+        may_use: &[
+            "tui",
+            "config",
+            "detour",
+            "system_stream",
+            "visual",
+            "wallpaper",
+            "player",
+            "capture",
+            "output",
+            "cast",
+            "media",
+            "sonos",
+            "discovery",
+            "audio",
+            "domain",
         ],
         forbidden: &["println!"],
     },

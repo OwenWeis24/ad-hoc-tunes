@@ -5,16 +5,91 @@
 | Capability | State |
 |---|---|
 | Synthetic PCM through ring and encoder to WAV | implemented, verified |
-| Playback state machine and queue | implemented, verified against a model; drives `play` |
+| Playback state machine, queue, shuffle, repeat | implemented, verified against a model; drives `play` and the interface |
 | Local files: MP3, FLAC, WAV, Ogg Vorbis, Opus, AAC-LC, ALAC | implemented, verified on encoded files of a known signal |
+| Files on this computer; pause, skip, seek, volume, change of output | implemented, verified through real PipeWire and PulseAudio services with outputs that have no hardware; not yet heard |
+| Terminal interface with spectrum | implemented, verified by drawing into memory and by hand in a terminal (tmux) |
+| Visualizer: 17 scenes, music or system audio | implemented, verified by drawing into memory and by hand with sound from another program through real PulseAudio and PipeWire services |
+| Wallpaper: 6 looks and random ones, a mix, 51 settings | implemented, verified by drawing into memory, as pictures, and by hand in a terminal with sound from another program |
 | Files streamed to a Sonos group; pause, resume, skip, seek | implemented, verified against a simulated speaker; playing and a pause of several minutes worked on a real Sonos |
 | System sound to a Sonos group | implemented, verified from real PipeWire and PulseAudio into the ring, and from a simulated service to a simulated speaker; not tried on a real Sonos |
 | Sonos search, listing by typed IP, choice by name or IP | implemented, verified against a simulated speaker |
 | Test tone streamed to a Sonos group | implemented, verified against a simulated speaker; heard on a real Sonos from a Raspberry Pi 4 |
-| Generic UPnP renderers, gapless playback, volume readback | not implemented |
-| Local output | not implemented |
+| Gapless tracks on this computer, and on a Sonos through the interface | implemented for tracks of the same sample rate; verified against simulated and real sound services and a simulated speaker |
+| Computer output switched to a Sonos; both volumes | implemented, verified on real PulseAudio and PipeWire with a simulated speaker; not tried on a real Sonos |
+| Generic UPnP renderers, gapless `play --on <speaker>` | not implemented |
 | Spotify | not implemented; native playback may be blocked, see DECISIONS.md |
-| Terminal interface, spectrum, artwork | not implemented |
+| Artwork, playlists | not implemented |
+
+## Evidence for the visualizer and the main page, 2026-12-29
+
+Environment as for the interface below: outputs without hardware, and speakers simulated by
+two independent programs, `tests/mock` and a script. **No real Sonos has been used for this.**
+
+| Check | Result |
+|---|---|
+| `cargo xtask verify --strict` | PASS, all 7 checks; 174 of 174 tests, and the 5 slow or real-service ones that are ignored by default |
+| Real-service tests on PulseAudio 17.0: `tests/output.rs`, `tests/system_stream.rs` | PASS |
+| Every scene for ten minutes, in silence and with music: never under 4% full, no jump | PASS |
+| With music, how much of a scene has not moved for a second, in all scenes and during morph, dissolve, melt, iris and wipe | under 12% at the worst moment |
+| A change begins without a jump, also in the middle of another | PASS |
+| Wallpaper, every look for two minutes, with music and in silence: never dark, no jump over a quarter of the screen, nothing still for a second while music plays | PASS |
+| Wallpaper: light at the outermost dots with everything set to spill over | under 35% of full, and nothing drawn outside |
+| Wallpaper: every setting changes the picture; shape and screen react on their own | PASS |
+| Load of the wallpaper at 120x40, look `neon`, on PulseAudio | 12% of one core |
+| Every scene follows the speed of all and its own | PASS |
+| Every scene as light (dots, blocks), and zoomed in and out in all styles, with music and in silence: never dark, no jump over a quarter of the window | PASS |
+| Mix of wallpapers for a minute in every order and transition, with a change in the middle of another: never dark, no such jump | PASS |
+| Terminal that reports the background 282a36, on `blend`: painted colours darker than that, of 1.5 million | none |
+| The same on `terminal`, or if the terminal does not tell: painted backgrounds | none |
+| Load of the wallpaper at 120x40 in `quality`, `balanced`, `performance`, `lightweight` | 12, 7, 7, 2% of one core |
+| The same for `knot` in dots with zoom, one of the heaviest | 40, 20, 23, 7% |
+| Every scene obeys every reactivity slider; all at 0 looks like silence | PASS |
+| Mix: by time, once per gap, chosen scenes only, both orders; all transitions | PASS |
+| Colours: contrast of at least 1.9 on black and 3 on white; background asked and obeyed | PASS |
+| Interface with a speaker that starts 1.3 s late: bars against the real start of the sound | 69 ms late |
+| Choosing a speaker, on PulseAudio and PipeWire: output switched, sound arrives, both volumes work | PASS |
+| Two tracks of a pure tone through the interface to a speaker, on both services: streams opened, gaps, wrong samples | 1, none, none in 10 s |
+| Music moved from speaker to computer and back while it plays, on both services | PASS |
+| Old output back after quitting, `kill -9` and a closed terminal, on both services | PASS |
+| Delay of system audio, where 1.8 s is right | 1.8 s, on both services |
+
+Load of the whole program at 160x50, in percent of one core of the test machine:
+
+| Scene | quality | balanced | performance | lightweight |
+|---|---|---|---|---|
+| `donut` | 31 | 19 | 30 | 10 |
+| `mandelbrot` | 23 | 14 | 19 | 6 |
+
+Defects found by these checks and fixed: `mandelbrot` went black deep down and `life` died out;
+several scenes ignored some sliders; the delay counted silence that was no delay; the
+temporary output had a new name each time, which WirePlumber would have remembered for ever.
+
+Not checked: a real Sonos, a Raspberry Pi 4, SSH, and real music.
+
+## Evidence for this computer's output and the interface, 2026-12-28
+
+Environment: Debian 13 container, x86_64, rustc 1.100.1, PulseAudio 17.0 and PipeWire 1.4.2,
+outputs without hardware. Nobody has listened to it yet. CI has not run this revision.
+
+| Check | Result |
+|---|---|
+| `cargo xtask verify --strict` | PASS, all 7 checks; 106 of 106 tests (104 in the package, 2 in `xtask`), and 2 more that need a real sound service |
+| Audio received by a simulated service, FLAC and Opus | PASS: every byte equal to the decoded file |
+| Pause, seek, change of output, volume, repeat, damaged file, service gone | PASS, `tests/output.rs` |
+| 5 s with a pause, real services | PASS on both |
+| Two tracks of 2 s on PipeWire, including the start | 4.25 s |
+| One file of 2 s on an idle PulseAudio output without hardware | 3.95 s; `paplay` takes 3.96 s, so the wait is the output's |
+| Recording system sound, after its connection code moved to `pulse` | PASS on both |
+| Every screen and dialog at 56 window sizes from 1x1 to 300x60 | PASS: no crash |
+| Interface by hand: play, pause, seek, volume, filter, outputs, quit, no sound service | worked; the terminal is restored |
+
+To repeat the real-service checks: `cargo test --test output -- --ignored --nocapture`.
+
+Defects found by these checks and fixed:
+
+- Asking for the status often kept the player from ever looking after the output.
+- Esc followed quickly by another key arrived as Alt with that key and was typed as text.
 
 ## Evidence for system sound, 2026-12-27
 
@@ -130,7 +205,10 @@ rustc 1.100.1.
 | Real Sonos: groups, stereo pairs, interruption, measured start delay | only one successful tone has been reported |
 | Raspberry Pi 4: test suite, timing, CPU, memory | only the test tone has been reported from it. CI builds and tests on ARM64 Ubuntu, which says nothing about its timing, Raspberry Pi OS or real speakers |
 | System sound with real sound hardware and its volume control | CI runners have none |
-| Local audible output, microphone, Spotify account | no hardware or account, and no code yet |
+| Local output by ear: real sound hardware, its delay, gaps, Bluetooth | the test machine has none |
+| Interface: other terminals, very large collections, Raspberry Pi 4 | not tried yet |
+| Real Sonos chosen or changed from the interface | no speaker available for now |
+| Microphone, Spotify account | no hardware or account, and no code yet |
 | Latency, CPU and memory targets | only the recording cost above is measured; the rest needs real hardware |
 
 ## ARM64 under emulation

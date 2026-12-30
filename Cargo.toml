@@ -33,8 +33,10 @@ workspace = true
 [dependencies]
 if-addrs = "0.16.0"
 pulseaudio = "0.3.2"
+ratatui = { version = "0.30.2", default-features = false, features = ["crossterm"] }
 roxmltree = "0.21.3"
 rtrb = "0.4.1"
+rustix = { version = "1.1.7", default-features = false, features = ["event", "std"] }
 socket2 = "0.6.7"
 symphonia = { version = "0.6.1", default-features = false, features = ["aac", "alac", "flac", "id3v1", "id3v2", "isomp4", "mp3", "ogg", "pcm", "vorbis", "wav"] }
 symphonia-opus = "0.1.3"

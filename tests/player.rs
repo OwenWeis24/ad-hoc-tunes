@@ -12,7 +12,7 @@ use std::time::Duration;
 use ad_hoc_tunes::cast::{Failure, Timing};
 use ad_hoc_tunes::domain::Udn;
 use ad_hoc_tunes::media::Track;
-use ad_hoc_tunes::player::{Input, Notice, Player};
+use ad_hoc_tunes::player::{Error, Input, Notice, Place, Plan, Player};
 use mock::{Behaviour, Mock, group, member};
 
 const FAST: Timing = Timing {
@@ -69,7 +69,7 @@ fn wav(data: &[u8]) -> Vec<u8> {
 struct Session {
     input: Sender<Input>,
     notices: Receiver<String>,
-    result: JoinHandle<Result<usize, Failure>>,
+    result: JoinHandle<Result<usize, Error>>,
 }
 
 impl Session {
@@ -89,11 +89,16 @@ impl Session {
                 Notice::Unplayable { .. } => "unplayable".into(),
                 Notice::Damaged(_) => "damaged".into(),
                 Notice::CutShort(reason) => format!("cut short: {reason}"),
+                Notice::NoVolume => "no volume".into(),
             };
             let _ = sender.send(text);
         };
-        let udn = Udn("R_1".into());
-        let player = Player::new(files, udn, mock.address, 0, FAST, notify).unwrap();
+        let place = Place::Speaker {
+            udn: Udn("R_1".into()),
+            coordinator: mock.address,
+            port: 0,
+        };
+        let player = Player::new(Plan::new(files), place, FAST, notify).unwrap();
         Self {
             input,
             notices,
@@ -117,7 +122,7 @@ impl Session {
     }
 
     /// Everything still to come, and the result.
-    fn finish(self) -> (Vec<String>, Result<usize, Failure>) {
+    fn finish(self) -> (Vec<String>, Result<usize, Error>) {
         let result = self.result.join().unwrap();
         (self.notices.iter().collect(), result)
     }
@@ -371,7 +376,10 @@ fn other_music_started_by_someone_else_ends_playback_untouched() {
     let session = Session::start(&mock, vec![folder.long("long.wav").0]);
     session.expect(&["track 1 long.wav", "playing 0"]);
     mock.state.lock().unwrap().uri = "x-sonos-spotify:other".into();
-    assert!(matches!(session.finish().1, Err(Failure::Replaced)));
+    assert!(matches!(
+        session.finish().1,
+        Err(Error::Speaker(Failure::Replaced))
+    ));
     assert_eq!(mock.actions(), ["SetAVTransportURI", "Play"]);
 }
 
@@ -382,7 +390,10 @@ fn a_speaker_that_stops_by_itself_is_an_error() {
     let session = Session::start(&mock, vec![folder.long("long.wav").0]);
     session.expect(&["track 1 long.wav", "playing 0"]);
     mock.state.lock().unwrap().transport = "STOPPED";
-    assert!(matches!(session.finish().1, Err(Failure::StoppedEarly)));
+    assert!(matches!(
+        session.finish().1,
+        Err(Error::Speaker(Failure::StoppedEarly))
+    ));
 }
 
 #[test]
@@ -431,7 +442,11 @@ fn nothing_to_play_is_an_error_before_the_speaker_is_asked() {
     let empty = run(&["127.0.0.1:9", folder.0.to_str().unwrap()]);
     assert_eq!(empty.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&empty.stderr).contains("no music files"));
-    for arguments in [&[][..], &["Gallery"], &["Gallery", "--port", "0", "x"]] {
+    for arguments in [
+        &[][..],
+        &["--on", "Gallery"],
+        &["Gallery", "--port", "0", "x"],
+    ] {
         assert_eq!(run(arguments).status.code(), Some(2), "{arguments:?}");
     }
 }

@@ -1,6 +1,10 @@
 # Decisions
 
-Facts below were checked on 2026-12-27.
+Facts below were checked on 2026-12-27, those of decisions 13 to 15 on 2026-12-28 and of 16
+on 2026-12-29.
+
+"The Director" is the owner of the project, who sets its requirements and tests it on real
+speakers.
 
 ## 1. One package plus `xtask`
 
@@ -25,7 +29,7 @@ is a wait-free single-producer, single-consumer ring. Writing our own would need
 Versions current when checked: ratatui 0.30.2, cpal 0.18.2, symphonia 0.6.1,
 pipewire 0.10.1, librespot 0.8.0, tokio 1.55.0. They are recorded here, not
 added to `Cargo.toml`, because unused dependencies cost build time and audit work.
-cpal will need the ALSA system library. Decision 12 replaces the plan to use `pipewire`.
+Decision 12 replaces the plan to use `pipewire`, and decision 13 the plan to use `cpal`.
 
 ## 5. Reference projects
 
@@ -110,10 +114,10 @@ Tracks have a gap between them of up to the poll interval (0.5 s) plus the speak
 Sonos's `SetNextAVTransportURI`, or one stream for the whole queue, could remove it.
 That needs a real speaker to try and is not done.
 
-## 11. Typed commands before the interface
+## 11. Typed commands stay next to the interface
 
-`play` reads lines from standard input. Single keys would need a terminal library, which
-arrives with the interface that will replace this. Lines also make it easy to test and script.
+`play` reads lines from standard input. They were meant to give way to the interface, but
+both stay: lines work in scripts, over poor connections and without a real terminal.
 
 ## 12. System sound through PulseAudio's protocol
 
@@ -137,6 +141,82 @@ chunked transfer is the next thing to try.
 
 The half-second default buffer is the value one SWYH-RS user reports as free of stutter
 ([wiki](https://github.com/dheijl/swyh-rs/wiki)). It has not been tuned on real hardware.
+
+## 13. Local playback through PulseAudio's protocol too
+
+| Option | Why or why not |
+|---|---|
+| `pulseaudio` 0.3.2 | Chosen. Already here for recording, so nothing new to build or audit, and no system library. It lists outputs, follows the default one and says what is being heard |
+| `cpal` 0.18.2 | Works without a sound service, but binds the ALSA library, and its callback would need the ring and a resampler |
+
+The price: a system with bare ALSA and no sound service cannot play. Desktop systems have one.
+
+The volume is ours, on the samples. Changing the stream's volume in the service can, with
+PulseAudio's "flat volumes", also raise the volume of the whole computer.
+
+PipeWire plays on the default output if a named one does not exist, and PulseAudio refuses.
+The command line therefore looks the name up first.
+
+## 14. The interface: `ratatui` 0.30.2 with `crossterm`
+
+It is the usual library, MIT, and can draw into memory for tests. Only the `crossterm`
+feature is on. It brings `foldhash` (Zlib), which `deny.toml` allows for that crate only.
+The Fourier transform for the spectrum is ours, about 35 lines, because it needs one size only.
+
+Playing "on" something is an option, `--on`, because this computer is now the usual place.
+`play <speaker> <file>...` still works: a first argument that is no file is taken as a speaker.
+
+## 15. Tracks of one sample rate share a stream on this computer
+
+Tracks of the same rate are joined in one stream, by handing the next one to the running
+output. Other rates would need resampling for the computer's sake alone, so they start a new
+stream after a short gap.
+
+## 16. The visualizer: our own, in ASCII
+
+The names are the same in the interface, the command line and the code: the *visualizer* shows
+a *scene* in a *palette*, and its *source* is *music* or *system audio*, everything that the
+computer plays.
+
+The source follows the situation instead of asking: opening the visualizer always shows
+something, and starting a track returns to music.
+
+Only characters from space to `~` are used, as a matter of style; it also works in every
+terminal and font. No library was added: the shapes need a few dozen lines of geometry.
+`rustix` is there to wait for the terminal's answer about its background with a time limit; it
+was already in the program through `ratatui`.
+
+The delay of a speaker is measured from its own reports and not with a microphone: that needs
+no hardware and no permission. What it cannot see is the time between the report and the ear,
+so there is a correction by hand.
+
+The Mandelbrot dive turns round at a zoom of about 440,000. Further down, the view fills with
+a small copy of the set, which is black, or needs too many steps for every cell.
+
+## 17. Choosing a speaker switches the computer's output
+
+Recording the normal output would leave the computer playing along, a second or two ahead of
+the speaker. Muting it is no way out: with software volume the recording goes silent as well.
+A null output works on both sound services.
+
+The cost is that something in the user's session must be undone. That is why a separate
+process does it, and why it reacts to a closed pipe and not to a message.
+
+The interface may change the volume of a speaker, in steps of 2 and only by a key that is for
+nothing else. The command line still never does.
+
+## 18. In the interface, everything reaches a speaker as system audio
+
+Sending files directly keeps their exact samples and lets the speaker pause at once. But it
+means another stream for every track, seconds of silence at each change, and a switch between
+two kinds of playback. One stream that never stops is worth more. The price: files are
+converted to 48 kHz, the computer's volume applies, and every key is heard some two seconds late.
+
+## 19. The wallpaper is not a scene
+
+It has its own settings file, its own colours and finer characters than ASCII, and the mix never
+shows it. As a scene it would have needed an exception from most rules for scenes. It shares the
+sound analysis and the delay for speakers with the visualizer.
 
 ## Open: native Spotify playback
 

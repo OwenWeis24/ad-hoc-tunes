@@ -183,12 +183,14 @@ fn play_forever(mut client: UnixStream, state: &Mutex<ServiceState>) {
 struct Running {
     input: Sender<Input>,
     notices: Receiver<String>,
+    delays: Receiver<Duration>,
     result: thread::JoinHandle<Result<(), Error>>,
 }
 
 fn run(path: &Path, speaker: &Mock) -> Running {
     let (input, commands) = channel();
     let (sender, notices) = channel();
+    let (delays, told) = channel();
     let target = Target {
         coordinator: speaker.address,
         port: 0,
@@ -204,6 +206,11 @@ fn run(path: &Path, speaker: &Mock) -> Running {
     let result = thread::spawn(move || {
         stream_system(&path, target, &commands, |notice| {
             let text = match notice {
+                // Comes at any time; it has a test of its own.
+                Notice::Delay(delay) => {
+                    let _ = delays.send(delay);
+                    return;
+                }
                 Notice::Output(name) => format!("output {name}"),
                 Notice::Playing => "playing".into(),
                 Notice::Paused => "paused".into(),
@@ -218,6 +225,7 @@ fn run(path: &Path, speaker: &Mock) -> Running {
     Running {
         input,
         notices,
+        delays: told,
         result,
     }
 }
@@ -279,6 +287,25 @@ fn the_speaker_receives_what_the_computer_plays() {
     running.quit();
     assert_unbroken(&speaker.state.lock().unwrap().streams[0]);
     assert_eq!(speaker.actions(), ["SetAVTransportURI", "Play", "Stop"]);
+}
+
+#[test]
+fn the_delay_of_the_speaker_is_measured() {
+    let (service, speaker) = (Service::start(), speaker(Behaviour::Punctual));
+    let running = run(&service.path, &speaker);
+    let delay = running
+        .delays
+        .recv_timeout(Duration::from_secs(12))
+        .unwrap();
+    // The speaker waits before it plays the first byte, and the first sound comes
+    // after the silence at the start.
+    let truth = mock::PUNCTUAL_DELAY + Duration::from_millis(100);
+    assert!(
+        delay.abs_diff(truth) < Duration::from_millis(120),
+        "{delay:?}"
+    );
+    running.input.send(Input::Quit).unwrap();
+    running.result.join().unwrap().unwrap();
 }
 
 #[test]
@@ -451,9 +478,14 @@ fn records_from_a_real_service() {
     let missing = recorded[first] as usize - 1;
     println!("the first {missing} of {HZ} samples are missing");
     assert!(missing <= HZ as usize / 20);
+    let pairs = || recorded[first..].iter().zip(&expected[missing..]);
+    let different = pairs().filter(|(is, was)| is != was).count();
+    let place = pairs().position(|(is, was)| is != was);
+    assert!(recorded.len() - first >= expected.len() - missing);
     assert!(
-        recorded[first..].starts_with(&expected[missing..]),
-        "not the played audio, unchanged"
+        place.is_none(),
+        "not the played audio, unchanged: {different} samples differ, first at {place:?}: {:?}",
+        place.map(|place| pairs().skip(place).take(6).collect::<Vec<_>>())
     );
 
     pactl(&["set-sink-mute", "tunes_first", "1"]);

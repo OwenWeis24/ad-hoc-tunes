@@ -65,14 +65,21 @@ fn explore(control: &Control, world: &World, seen: &[SessionId], depth: u32, vis
         return;
     }
     let commands = [
-        Command::Start(files_to(local()), 3),
-        Command::Start(Route::new(Source::Spotify, speaker()).unwrap(), 1),
+        Command::Start(files_to(local()), (0..3).collect(), 0),
+        Command::Start(
+            Route::new(Source::Spotify, speaker()).unwrap(),
+            (0..1).collect(),
+            0,
+        ),
         Command::SwitchDestination(speaker()),
         Command::SwitchDestination(connect()),
         Command::SetDesired(Desired::Playing),
         Command::SetDesired(Desired::Paused),
         Command::Next,
         Command::Previous,
+        Command::Play(1),
+        Command::Order(vec![2, 0]),
+        Command::Repeat(true),
         Command::Seek(Duration::from_secs(9)),
         Command::Stop,
     ];
@@ -127,7 +134,7 @@ fn every_short_history_keeps_one_session_and_ignores_stale_events() {
 fn switching_output_keeps_position_and_pause() {
     let mut control = Control::default();
     control
-        .command(Command::Start(files_to(local()), 1))
+        .command(Command::Start(files_to(local()), (0..1).collect(), 0))
         .unwrap();
     let first = control.playback().unwrap().session;
     control.event(Event {
@@ -162,7 +169,7 @@ fn switching_output_keeps_position_and_pause() {
 fn impossible_switch_leaves_playback_running() {
     let mut control = Control::default();
     control
-        .command(Command::Start(files_to(local()), 1))
+        .command(Command::Start(files_to(local()), (0..1).collect(), 0))
         .unwrap();
     let before = control.playback().cloned();
     assert_eq!(
@@ -184,7 +191,7 @@ fn the_queue_keeps_its_order_and_forgets_unplayable_tracks() {
         control.event(Event { session, kind });
         control.playback().map(|p| p.track)
     };
-    let start = Command::Start(files_to(speaker()), 4);
+    let start = Command::Start(files_to(speaker()), (0..4).collect(), 0);
     assert_eq!(command(&mut control, start.clone()), Some(0));
     assert_eq!(command(&mut control, Command::Previous), Some(0));
     assert_eq!(event(&mut control, EventKind::Unplayable), Some(1));
@@ -204,7 +211,7 @@ fn the_queue_keeps_its_order_and_forgets_unplayable_tracks() {
 fn seeking_keeps_the_track_and_pause_but_skipping_plays() {
     let mut control = Control::default();
     for command in [
-        Command::Start(files_to(speaker()), 2),
+        Command::Start(files_to(speaker()), (0..2).collect(), 0),
         Command::SetDesired(Desired::Paused),
         Command::Seek(Duration::from_secs(30)),
     ] {
@@ -218,4 +225,41 @@ fn seeking_keeps_the_track_and_pause_but_skipping_plays() {
     let playback = control.playback().unwrap();
     assert_eq!((playback.track, playback.desired), (1, Desired::Playing));
     assert_eq!(playback.position, Duration::ZERO);
+}
+
+#[test]
+fn a_new_order_and_repeat_decide_what_follows() {
+    let mut control = Control::default();
+    let mut track = |command| {
+        control.command(command).unwrap();
+        control.playback().map(|p| p.track)
+    };
+    let start = Command::Start(files_to(local()), vec![0, 1, 2, 3], 1);
+    assert_eq!(track(start), Some(1));
+    // The current track plays on, wherever it now stands.
+    assert_eq!(track(Command::Order(vec![3, 1, 0, 2])), Some(1));
+    assert_eq!(track(Command::Next), Some(0));
+    assert_eq!(track(Command::Play(3)), Some(3));
+    assert_eq!(track(Command::Play(9)), Some(3));
+    assert_eq!(track(Command::Previous), Some(3));
+    track(Command::Repeat(true));
+    assert_eq!(track(Command::Previous), Some(2));
+    assert_eq!(track(Command::Next), Some(3));
+    track(Command::Repeat(false));
+    track(Command::Play(2));
+    assert_eq!(track(Command::Next), None);
+}
+
+#[test]
+fn repeating_only_unplayable_tracks_comes_to_an_end() {
+    let mut control = Control::default();
+    control.command(Command::Repeat(true)).unwrap();
+    let start = Command::Start(files_to(local()), vec![0, 1], 0);
+    control.command(start).unwrap();
+    for left in [Some(1), None] {
+        let session = control.playback().unwrap().session;
+        let kind = EventKind::Unplayable;
+        control.event(Event { session, kind });
+        assert_eq!(control.playback().map(|p| p.track), left);
+    }
 }

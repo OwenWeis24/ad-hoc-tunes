@@ -1,6 +1,6 @@
 use std::io::{self, Write};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -30,6 +30,8 @@ pub struct LiveSource {
     late: AtomicU64,
     padded: AtomicU64,
     heard: AtomicBool,
+    /// A moment, and the place in the stream of what was recorded just then.
+    mark: Mutex<Option<(Instant, u64)>>,
 }
 
 impl LiveSource {
@@ -45,6 +47,7 @@ impl LiveSource {
             late: AtomicU64::new(0),
             padded: AtomicU64::new(0),
             heard: AtomicBool::new(false),
+            mark: Mutex::new(None),
         }
     }
 
@@ -68,6 +71,18 @@ impl LiveSource {
         self.heard.swap(false, Ordering::Relaxed)
     }
 
+    /// How long after the computer the receiver plays, if it played the first
+    /// byte of the last stream at `zero`.
+    pub fn delay(&self, zero: Instant) -> Option<Duration> {
+        let (recorded, place) = (*self.lock_mark())?;
+        let place = Duration::from_secs_f64(place as f64 / f64::from(self.rate.hz()));
+        Some((zero + place).saturating_duration_since(recorded))
+    }
+
+    fn lock_mark(&self) -> MutexGuard<'_, Option<(Instant, u64)>> {
+        self.mark.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     fn time(&self, frames: &AtomicU64) -> Duration {
         let frames = frames.load(Ordering::Relaxed);
         Duration::from_secs_f64(frames as f64 / f64::from(self.rate.hz()))
@@ -83,6 +98,7 @@ impl LiveSource {
         send_silence(out, self.buffer, &mut left)?;
         // From before this stream.
         let _ = reader.skip(usize::MAX);
+        *self.lock_mark() = None;
 
         let mut block = [Frame::SILENCE; BLOCK];
         let mut delivered = Instant::now();
@@ -103,6 +119,9 @@ impl LiveSource {
             let wanted = BLOCK.min(usize::try_from(left).unwrap_or(BLOCK));
             let count = reader.read(&mut block[..wanted]);
             if count > 0 {
+                let sent = longest_wav() - left;
+                let ahead = count + reader.queued();
+                *self.lock_mark() = Some((Instant::now(), sent + ahead as u64));
                 if block[..count].iter().any(|frame| *frame != Frame::SILENCE) {
                     self.heard.store(true, Ordering::Relaxed);
                 }

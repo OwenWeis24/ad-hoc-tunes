@@ -7,19 +7,26 @@ One package (library plus a thin binary) and one development tool, `xtask`.
 | Module | Owns | May depend on |
 |---|---|---|
 | `domain` | Sources, destinations, valid routes, session numbers, sample rate | nothing |
-| `audio` | Stereo frames, the bounded ring, rate reduction, signal generation | `domain` |
+| `audio` | Stereo frames, the bounded ring, rate reduction, signal generation, spectrum | `domain` |
 | `control` | Playback state and queue order; turns commands and events into effects | `domain` |
 | `stream` | WAV framing, the HTTP server, pacing of live audio, evidence that a receiver is taking the stream | `audio`, `domain` |
 | `discovery` | SSDP search; yields addresses only | nothing |
 | `sonos` | Players, groups, SOAP transport control | `discovery`, `stream`, `domain` |
 | `media` | Finding files, tags, decoding from any position | `audio`, `domain` |
-| `capture` | Recording the default output from PipeWire or PulseAudio into the ring | `audio`, `domain` |
+| `pulse` | The connection to PipeWire or PulseAudio that `capture` and `output` share | `audio` |
+| `capture` | Recording the default output into the ring | `pulse`, `audio`, `domain` |
+| `output` | Playing on this computer; what is being heard now; the list of outputs | `pulse`, `audio`, `domain` |
 | `cast` | One stream on one Sonos group: start, pause, resume, evidence, clean stop | `sonos`, `stream` |
-| `player` | Runs `control` for local files: executes its effects, polls, reports | `cast`, `control`, `media`, `stream`, `audio`, `domain` |
+| `player` | Runs `control` for local files, on `output` or `cast`: executes its effects, polls, reports | `cast`, `output`, `control`, `media`, `stream`, `audio`, `domain` |
 | `system_stream` | Connects `capture` to `cast`; pause, status, restarts | `capture`, `cast`, `stream`, `audio`, `domain` |
 | `tone_stream` | The network slice behind `stream-tone` | `cast`, `stream`, `test_tone`, `audio`, `domain` |
 | `test_tone` | The end-to-end slice behind `test-tone` | `stream`, `audio`, `domain` |
-| `main` | Arguments and exit codes | all |
+| `visual` | The visualizer: `Ear` turns samples into bands, level and beat; 17 scenes draw them on an ASCII `Canvas`; palettes, settings, transitions and the mix | `audio`, `domain` |
+| `detour` | Switching the computer's output away and safely back | `pulse` |
+| `wallpaper` | The wallpaper: `orbits` (formulas), `settings` (one table), and the layers, light and glow | `visual` |
+| `config` | The settings files, and the delay that `stream-system` tells the visualizer | `visual`, `wallpaper` |
+| `tui` | The full-screen interface: `app` (state and keys), `view` (drawing), `background` (light or dark), `mixer` (volumes), `mod` (threads) | `config`, `detour`, `system_stream`, `visual`, `wallpaper`, `player`, `capture`, `output`, `cast`, `sonos`, `discovery`, `media`, `audio`, `domain` |
+| `main` | The command line and exit codes | all |
 
 `cargo xtask verify` enforces the last column, bans file, network, lock and print
 use in `audio`, and rejects any module that has no rule
@@ -31,13 +38,13 @@ mistakes rather than determined evasion.
 ```text
 today:    Tone -> FrameWriter -> [bounded ring] -> FrameReader -> s16le -> WAV file
                                                                          -> HTTP -> Sonos
-          file -> decoder -> [rate reduction] -> s16le -> HTTP -> Sonos
+          file -> decoder -> [rate reduction] -> f32 -> volume -> sound service
+                                              -> s16le -> HTTP -> Sonos
           sound service -> capture thread -> [bounded ring] -> pacing -> s16le -> HTTP -> Sonos
-          typed commands -> Control -> effects -> Player -> Cast -> events -> Control
+          keys or typed commands -> Control -> effects -> Player -> Output or Cast -> events -> Control
 
-planned:  Spotify / files -> ring -> device callback
-                                            -> HTTP stream -> Sonos / UPnP
-          commands -> Control -> effects -> engines -> events -> Control
+planned:  Spotify -> ring -> sound service
+                          -> HTTP stream -> Sonos / UPnP
 ```
 
 ## Finding and driving a speaker
@@ -59,7 +66,124 @@ refuses the rest. It answers byte ranges, which Sonos may use after a pause. The
 receiver sets the pace: when it stops reading, only its own connection thread blocks.
 For live audio the clock sets the pace instead; see "Playing system sound".
 
-## Playing files
+## Playing on this computer
+
+Each track is one stream to the sound service, as 32-bit samples. The service asks for
+audio when its buffer (250 ms) has room, and `output`'s thread decodes just that much. There
+is no ring: nothing here has to answer faster than the buffer lasts.
+
+| Action | What happens |
+|---|---|
+| Pause, resume | The service holds the stream and continues it; nothing is lost |
+| Seek, next, another output | The stream is dropped, which is silent at once, and a new one starts |
+| Volume | Applied to the samples, gliding, and heard one buffer later. 100% changes no sample. The service's own volume is left alone |
+| End of track | The service says when the last sample was heard; the next stream follows |
+
+The position is what the service has played, minus its delay. The last 2 seconds sent are
+kept, so that the spectrum can show what is heard now and not what was decoded last.
+If the service goes away, playback ends with an error.
+
+## The interface
+
+The main thread draws about 30 pictures per second and reads keys. The player runs on its
+own thread, exactly as for `play`; keys become its `Input`s and its notices come back over
+a channel. Two helper threads end by themselves: one reads titles and lengths, one searches
+for speakers. `app` touches neither terminal nor player, so its tests are plain function
+calls, and `view` is tested by drawing into memory.
+
+## The visualizer
+
+```text
+Music:         Output::heard -> Status notice --+
+On a speaker:  cast::Clock -> position -> Shadow+
+System audio:  Capture -> ring -> 2048 samples -+-> Ear -> Sound -> Scene -> Canvas -> terminal
+```
+
+`App::wants_device` alone decides the source: system audio if the user asked for it, or if
+the visualizer is open and no music plays. The recording runs only while it is wanted.
+
+`Ear` makes quiet and loud music look alike by scaling to the loudest sample of the last
+seconds; below a floor, it is silence. A beat is bass that jumps above its own recent average.
+
+`Show` holds the scene and changes it: when asked, after a time, or once in every gap that is
+long enough. During a change both scenes go on, also in a morph. It pairs the characters of the
+two first pictures by halving both sets along columns and rows in turn, and makes a smooth field
+of ways from that, which bends whatever the scenes draw from then on. A change that begins during
+another keeps that one going as its old picture, up to two deep.
+
+`SPECS` in `settings` is one table of everything that can be set. The panel, the file and the
+command line follow it. Reactivity is applied in `Settings::tune` before a scene sees the
+sound, so no scene can forget it.
+
+A scene gets a cleared canvas, the sound and three clocks: `dt`, `time`, and `flow`, which
+runs faster in loud music. It draws light and hue; the canvas chooses the character and the
+palette the colour. Shapes hide each other through a depth value per cell. If a picture takes
+over 20 ms, scenes that calculate every cell get a larger `stride` and become coarser instead
+of slower.
+
+To add a scene: write a `Scene`, add it to `SCENES`. The tests then draw it at several sizes,
+check that it is ASCII, moves, is never nearly empty, never jumps, and obeys every slider.
+`cargo test --release --test scenes -- --ignored` does so for a whole loop. `cargo test --release --lib gallery -- --ignored
+--nocapture` prints it.
+
+### Switching the computer's output
+
+While a speaker has the system audio, `detour` makes an output that nobody hears the default
+one, and `system_stream` records it. A second process of this program (`hold-output`) owns that
+output. It waits for the end of a pipe, which the system closes however the interface dies, and
+then restores the old default and removes its own. It has a process group of its own, so
+Ctrl-C and a closing terminal do not reach it.
+
+`Ui::reconcile` compares, for every picture, the speaker that should get the system audio
+(`App::speaker`) with the one that does. The stream runs for as long as a speaker is chosen.
+Our own music plays on the default output without naming it, so the service takes it to the
+detour and back while it plays.
+
+`mixer` is a thread for both volumes, so a slow speaker cannot hold up the picture. It looks
+once a second and adds up the keys that arrive in between.
+
+### In step with a speaker
+
+A Sonos tells its position in whole seconds only. Each answer still limits when the first
+sample was heard to one second, and answers at different moments limit it further. `Clock`
+keeps the limits and asks again exactly when the next second may begin, which halves them each
+time, down to 50 ms or the time an answer takes. An answer outside the limits means that the
+speaker drifted or stuttered, and it measures again.
+
+For system audio, `LiveSource` notes when the newest sample was recorded and its place in the stream; `delay`
+says when the speaker reaches that place. The delay goes through a small file in
+`$XDG_RUNTIME_DIR` with the process number, which only counts while that process lives.
+
+## The wallpaper
+
+A layer is a set of points made by one formula. It starts as a dot in the middle, grows
+exponentially, which looks like flying at a steady speed, and starts over with new points once
+it has passed. The layers are spread evenly over this way, so there is always something to see.
+Points beyond the farthest corner are skipped before any other work, and light fades towards the
+edge. Light is collected per dot (8, 2 or 1 per character) and fades slowly, which makes the
+trails; a blurred copy per character becomes the background colour, which makes the glow.
+
+Several wallpapers can fly at once: a change mixes the light of the next one into that of the
+last. The mix of the visualizer and that of the wallpaper share one `Clock`.
+
+The visualizer can show its scenes as light too. They then draw on a canvas with one cell per dot
+(`Canvas::set_tall`), and `Flight` turns that into light, once or as many copies for the zoom.
+`Film` in `visual::neon` holds the light for both and turns it into characters. It mixes light
+with the background colour that the terminal reports, or leaves the background unpainted.
+
+## From one track to the next
+
+`Player::prepare` opens the next track 5 seconds before the end and hands it to the running
+`Output`, which goes on with it in the same stream and notes the frame where it began. When that
+frame is heard, `Control` ends the old session and launches the next as always, and the launch
+takes over the output instead of opening one. If the order was changed meanwhile, or the sample
+rates differ, a new output starts and there is a short gap.
+
+## Playing files on a speaker
+
+This is `play --on <speaker>` on the command line, which needs no sound service. The interface
+uses system audio instead.
+
 
 Every track, or the rest of one after a seek, is a WAV resource of known length. Decoding
 from a position always gives the same audio, so any byte range can be produced on its
@@ -126,6 +250,7 @@ together when the interface needs to switch between sources.
 | Transport commands go to the group coordinator | `Household::coordinator`; test with a grouped speaker |
 | Audio someone else started is never stopped | `Cast`'s `Drop` compares the speaker's URI first |
 | A stream that is given up is stopped on the speaker | `Cast`'s `Drop`; not on Ctrl-C |
+| Full volume sends the decoded samples unchanged to this computer | `Engine::fade`; byte comparison in `tests/output.rs` |
 | 16-bit audio reaches the network unchanged | `Frame::to_s16le` test over all values; byte comparison in `tests/player.rs` |
 | Any position decodes to the same audio as playing up to it | `tests/media.rs` for every format; Opus within 16-bit rounding |
 | Live audio is never late by more than the buffer, 250 ms and what the speaker and socket hold | `LiveSource::write`; tests with a slow receiver |
@@ -134,7 +259,7 @@ together when the interface needs to switch between sources.
 | A crash inside a decoder ends only that track | `guarded` in `media` |
 | A search never needs a chosen player | `find` takes none; test in `tests/speakers.rs` |
 
-The `control` test tries every sequence of up to five steps from ten commands
+The `control` test tries every sequence of up to five steps from 13 commands
 and six event types, including events from old sessions. That is an exhaustive
 check to that depth, not a proof for longer histories. It assumes the executor
 runs effects in order and finishes each teardown before the next launch.
@@ -146,9 +271,13 @@ runs effects in order and finishes each teardown before the next launch.
 Modules are added when they have working code, never as empty placeholders.
 Each new module needs a rule in `xtask/src/boundaries.rs`.
 
-| Milestone | Modules to add |
-|---|---|
-| 2 Network output, remaining | generic UPnP renderers (device descriptions), gapless playback, volume and mute readback |
-| 3 Local playback | `output` (devices), `config` |
-| 4 Spotify | `spotify`, isolated so nothing else sees its types |
-| 5 Interface | `tui`, `spectrum`, `artwork` |
+The order follows the current focus: the terminal first, without a Sonos at hand.
+
+| Milestone | State | Modules |
+|---|---|---|
+| 1 Foundation, test tone, playback state | done | `domain`, `audio`, `control`, `stream` |
+| 2 Sonos: files and system sound | done; checks on a real speaker are deferred | `discovery`, `sonos`, `cast`, `player`, `capture` |
+| 3 Playing on this computer | done | `pulse`, `output` |
+| 4 Command line and interface | done; may still grow: artwork, playlists | `tui`, `visual`, `config`, `detour`, `main`, later `artwork` |
+| 5 Network output, remaining | open | generic UPnP renderers |
+| 6 Spotify | open | `spotify`, isolated so nothing else sees its types |

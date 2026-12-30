@@ -1,5 +1,7 @@
 //! One stream playing on one Sonos group, and what can be proven about it.
 
+mod clock;
+
 use std::fmt;
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, SocketAddrV4};
@@ -10,6 +12,9 @@ use crate::stream::{
     Delivery, Kind, RendererEvidence, StreamServer, TransportState, WriteBody,
     local_address_towards,
 };
+
+use clock::Clock;
+pub use clock::Timeline;
 
 const TOLERATED_POLL_FAILURES: u32 = 3;
 
@@ -111,6 +116,7 @@ pub struct Cast {
     healthy: Instant,
     failed_polls: u32,
     finished: bool,
+    clock: Clock,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -163,6 +169,7 @@ impl Cast {
             healthy: now,
             failed_polls: 0,
             finished: false,
+            clock: Clock::default(),
         };
         transport.play()?;
         Ok(cast)
@@ -174,6 +181,7 @@ impl Cast {
             self.state = None;
         }
         self.paused = true;
+        self.clock = Clock::default();
         Ok(())
     }
 
@@ -189,6 +197,7 @@ impl Cast {
             TransportState::Stopped | TransportState::Transitioning => return Ok(false),
         }
         self.paused = false;
+        self.clock = Clock::default();
         self.healthy = Instant::now();
         Ok(true)
     }
@@ -197,6 +206,32 @@ impl Cast {
     /// `Transitioning`.
     pub fn state(&self) -> Option<TransportState> {
         self.state
+    }
+
+    fn ask_position(&mut self) -> Option<Duration> {
+        let asked = Instant::now();
+        let position = self.transport.position().unwrap_or(None);
+        if let Some(position) = position
+            && self.state == Some(TransportState::Playing)
+            && !self.paused
+        {
+            self.clock.observe(asked, Instant::now(), position);
+        }
+        position
+    }
+
+    /// When asking for the position would help to measure the delay.
+    pub fn next_probe(&mut self) -> Option<Instant> {
+        self.clock.next_probe(Instant::now())
+    }
+
+    pub fn probe(&mut self) {
+        self.ask_position();
+    }
+
+    /// When the beginning of this stream was heard, as far as that is known.
+    pub fn timeline(&self) -> Option<Timeline> {
+        self.clock.timeline()
     }
 
     /// Asks the speaker how it is doing. While paused, a speaker that stops is
@@ -211,7 +246,14 @@ impl Cast {
             Ok((_, state)) => {
                 self.failed_polls = 0;
                 // Only a convenience: playback does not depend on it.
-                (Some(state), transport.position().unwrap_or(None))
+                if state != TransportState::Playing {
+                    self.clock = Clock::default();
+                }
+                // A change is easier to recognise without the state in between.
+                if state != TransportState::Transitioning {
+                    self.state = Some(state);
+                }
+                (Some(state), self.ask_position())
             }
             Err(error) => {
                 self.failed_polls += 1;
@@ -221,10 +263,6 @@ impl Cast {
                 (None, None)
             }
         };
-        // A change is easier to recognise without the state in between.
-        if state.is_some() && state != Some(TransportState::Transitioning) {
-            self.state = state;
-        }
         let evidence = RendererEvidence {
             uri_accepted: true,
             pulled_bytes: self.server.sent_bytes(),

@@ -5,7 +5,7 @@ use std::io::{Read, Write};
 use std::net::{Ipv4Addr, SocketAddrV4, TcpListener, TcpStream, UdpSocket};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Behaviour {
@@ -26,7 +26,11 @@ pub enum Behaviour {
     MusicReconnects,
     /// Like `Music`, but refuses to pause.
     MusicCannotPause,
+    /// Plays in real time, but only after `PUNCTUAL_DELAY`.
+    Punctual,
 }
+
+pub const PUNCTUAL_DELAY: Duration = Duration::from_millis(700);
 
 /// The `Music` behaviours expect 44.1 kHz.
 const BYTES_PER_SECOND: usize = 44_100 * 4;
@@ -40,6 +44,9 @@ pub struct State {
     pub streams: Vec<Vec<u8>>,
     /// The `Range` header of every request.
     pub ranges: Vec<Option<String>>,
+    pub volume: i32,
+    /// When `Punctual` began to play.
+    pub began: Option<Instant>,
 }
 
 pub struct Mock {
@@ -60,6 +67,8 @@ impl Mock {
             actions: Vec::new(),
             streams: Vec::new(),
             ranges: Vec::new(),
+            volume: 20,
+            began: None,
         }));
         let shared = Arc::clone(&state);
         thread::spawn(move || {
@@ -147,6 +156,7 @@ fn answer(mut socket: TcpStream, behaviour: Behaviour, topology: &str, shared: &
         "Play" => {
             let (uri, shared) = (state.uri.clone(), Arc::clone(shared));
             state.transport = "TRANSITIONING";
+            state.began = None;
             match behaviour {
                 Behaviour::NeverFetches => state.transport = "PLAYING",
                 Behaviour::PlaysSomethingElse => {
@@ -157,6 +167,9 @@ fn answer(mut socket: TcpStream, behaviour: Behaviour, topology: &str, shared: &
                     let reconnect = behaviour == Behaviour::MusicReconnects;
                     thread::spawn(move || play_music(&uri, reconnect, &shared));
                 }
+                Behaviour::Punctual => {
+                    thread::spawn(move || play_punctually(&uri, &shared));
+                }
                 _ => drop(thread::spawn(move || play(&uri, behaviour, &shared))),
             }
             String::new()
@@ -165,10 +178,23 @@ fn answer(mut socket: TcpStream, behaviour: Behaviour, topology: &str, shared: &
             state.transport = "STOPPED";
             String::new()
         }
+        "SnapshotGroupVolume" => String::new(),
+        "GetGroupVolume" => element("CurrentVolume", &state.volume.to_string()),
+        "SetRelativeGroupVolume" => {
+            let by: i32 = between(&request, "<Adjustment>", "</Adjustment>")
+                .unwrap()
+                .parse()
+                .unwrap();
+            state.volume = (state.volume + by).clamp(0, 100);
+            element("NewVolume", &state.volume.to_string())
+        }
         "GetMediaInfo" => element("CurrentURI", &state.uri),
         "GetPositionInfo" => {
             let received = state.streams.last().map_or(0, Vec::len);
-            let seconds = received.saturating_sub(44) / BYTES_PER_SECOND;
+            let seconds = match state.began {
+                Some(began) => began.elapsed().as_secs() as usize,
+                None => received.saturating_sub(44) / BYTES_PER_SECOND,
+            };
             element(
                 "RelTime",
                 &format!("0:{:02}:{:02}", seconds / 60, seconds % 60),
@@ -245,6 +271,25 @@ fn play_music(uri: &str, reconnect: bool, shared: &Mutex<State>) {
         state.streams.last_mut().unwrap().extend(&block[..read]);
         state.transport = "PLAYING";
         connection = Some(socket);
+    }
+}
+
+fn play_punctually(uri: &str, shared: &Mutex<State>) {
+    let told = Instant::now();
+    let mut socket = open(uri, None);
+    thread::sleep(PUNCTUAL_DELAY.saturating_sub(told.elapsed()));
+    {
+        let mut state = shared.lock().unwrap();
+        if state.uri != uri || state.transport == "STOPPED" {
+            return;
+        }
+        state.began = Some(Instant::now());
+        state.transport = "PLAYING";
+    }
+    // Takes what comes. Only the clock counts here.
+    let mut block = [0; 65_536];
+    while socket.read(&mut block).is_ok_and(|read| read > 0) {
+        thread::sleep(Duration::from_millis(5));
     }
 }
 

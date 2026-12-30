@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use crate::audio::Frame;
 use crate::capture::{self, Capture};
-use crate::cast::{Cast, Failure, Resource, Timing};
+use crate::cast::{Cast, Failure, Resource, Timeline, Timing};
 use crate::domain::SampleRate;
 use crate::stream::{Delivery, Kind, LiveSource, TransportState, WAV_HEADER_BYTES, longest_wav};
 
@@ -28,6 +28,9 @@ pub enum Notice {
     Output(String),
     /// The speaker reports that it is playing our audio.
     Playing,
+    /// How far the speaker is behind the computer, once that is measured and
+    /// again when it changes.
+    Delay(Duration),
     Paused,
     /// The speaker stopped by itself or was stopped. It can be started again.
     Stopped(Failure),
@@ -71,6 +74,9 @@ pub struct Target {
     pub timing: Timing,
 }
 
+/// A change of the delay that the eye does not notice.
+const SAME_DELAY: Duration = Duration::from_millis(60);
+
 /// Streams until told to quit. Once `input` is closed, a speaker that stops ends it.
 pub fn stream_system(
     service: &Path,
@@ -96,8 +102,12 @@ pub fn stream_system(
     let mut ever_played = false;
     let mut controlled = true;
     let mut next_poll = Instant::now();
+    let mut told_delay: Option<Duration> = None;
     loop {
-        let wait = next_poll.saturating_duration_since(Instant::now());
+        let probe = cast.as_mut().and_then(Cast::next_probe);
+        let probe = probe.filter(|probe| playing && *probe < next_poll);
+        let due = probe.unwrap_or(next_poll);
+        let wait = due.saturating_duration_since(Instant::now());
         let mut result = Ok(());
         match input.recv_timeout(wait) {
             Ok(Input::Quit) => return Ok(()),
@@ -127,6 +137,23 @@ pub fn stream_system(
             Err(RecvTimeoutError::Disconnected) => {
                 controlled = false;
                 thread::sleep(wait);
+            }
+        }
+        if !playing {
+            told_delay = None;
+        } else if let Some(live) = &mut cast {
+            if probe.is_some_and(|probe| probe <= Instant::now()) {
+                live.probe();
+            }
+            let timeline = live.timeline().filter(Timeline::is_settled);
+            if let Some(delay) = timeline.and_then(|line| source.delay(line.zero))
+                && told_delay.is_none_or(|told| told.abs_diff(delay) > SAME_DELAY)
+            {
+                told_delay = Some(delay);
+                notify(Notice::Delay(delay));
+            }
+            if probe.is_some() && result.is_ok() {
+                continue;
             }
         }
         if let Some(error) = capture.failure() {
