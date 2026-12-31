@@ -28,7 +28,7 @@ two independent programs, `tests/mock` and a script. **No real Sonos has been us
 
 | Check | Result |
 |---|---|
-| `cargo xtask verify --strict` | PASS, all 7 checks; 174 of 174 tests, and the 5 slow or real-service ones that are ignored by default |
+| `cargo xtask verify --strict` | PASS, all 7 checks; 188 of 188 tests, and the 9 slow or real-service ones that are ignored by default |
 | Real-service tests on PulseAudio 17.0: `tests/output.rs`, `tests/system_stream.rs` | PASS |
 | Every scene for ten minutes, in silence and with music: never under 4% full, no jump | PASS |
 | With music, how much of a scene has not moved for a second, in all scenes and during morph, dissolve, melt, iris and wipe | under 12% at the worst moment |
@@ -36,14 +36,16 @@ two independent programs, `tests/mock` and a script. **No real Sonos has been us
 | Wallpaper, every look for two minutes, with music and in silence: never dark, no jump over a quarter of the screen, nothing still for a second while music plays | PASS |
 | Wallpaper: light at the outermost dots with everything set to spill over | under 35% of full, and nothing drawn outside |
 | Wallpaper: every setting changes the picture; shape and screen react on their own | PASS |
-| Load of the wallpaper at 120x40, look `neon`, on PulseAudio | 12% of one core |
 | Every scene follows the speed of all and its own | PASS |
 | Every scene as light (dots, blocks), and zoomed in and out in all styles, with music and in silence: never dark, no jump over a quarter of the window | PASS |
 | Mix of wallpapers for a minute in every order and transition, with a change in the middle of another: never dark, no such jump | PASS |
 | Terminal that reports the background 282a36, on `blend`: painted colours darker than that, of 1.5 million | none |
 | The same on `terminal`, or if the terminal does not tell: painted backgrounds | none |
-| Load of the wallpaper at 120x40 in `quality`, `balanced`, `performance`, `lightweight` | 12, 7, 7, 2% of one core |
-| The same for `knot` in dots with zoom, one of the heaviest | 40, 20, 23, 7% |
+| Load of the wallpaper at 120x40 in `quality`, `balanced`, `performance`, `lightweight` | 8, 4, 6, 1% of one core |
+| The same for `knot` in dots with zoom, one of the heaviest | 18, 11, 13, 3% |
+| Pictures after making the drawing faster, against 370 from before | the same, but for rounding and, in the two fractals, under 1% of the cells |
+| Keys while a speaker that has stopped answering is left | answered in 0.1 s; it was 3.3 s |
+| Quitting, on PipeWire, without and with a simulated speaker | 0.03 s and 0.06 s; it was 0.27 s and 0.28 s |
 | Every scene obeys every reactivity slider; all at 0 looks like silence | PASS |
 | Mix: by time, once per gap, chosen scenes only, both orders; all transitions | PASS |
 | Colours: contrast of at least 1.9 on black and 3 on white; background asked and obeyed | PASS |
@@ -52,18 +54,24 @@ two independent programs, `tests/mock` and a script. **No real Sonos has been us
 | Two tracks of a pure tone through the interface to a speaker, on both services: streams opened, gaps, wrong samples | 1, none, none in 10 s |
 | Music moved from speaker to computer and back while it plays, on both services | PASS |
 | Old output back after quitting, `kill -9` and a closed terminal, on both services | PASS |
+| Old output back when the holder itself gets SIGTERM, SIGHUP, SIGINT or SIGQUIT, and at the next start after SIGKILL, on both services | PASS |
+| Sound of another program passed on to the chosen output only, and to none while a speaker has it, on both services | PASS |
+| Interface on PipeWire: output chosen, unplugged, a simulated speaker and back, quit | PASS |
 | Delay of system audio, where 1.8 s is right | 1.8 s, on both services |
 
 Load of the whole program at 160x50, in percent of one core of the test machine:
 
 | Scene | quality | balanced | performance | lightweight |
 |---|---|---|---|---|
-| `donut` | 31 | 19 | 30 | 10 |
-| `mandelbrot` | 23 | 14 | 19 | 6 |
+| `donut` | 6 | 3 | 6 | 2 |
+| `mandelbrot` | 7 | 4 | 6 | 1 |
 
 Defects found by these checks and fixed: `mandelbrot` went black deep down and `life` died out;
 several scenes ignored some sliders; the delay counted silence that was no delay; the
 temporary output had a new name each time, which WirePlumber would have remembered for ever.
+
+A defect found on a real computer and fixed: an output left behind made every later start fail
+with "timed out".
 
 Not checked: a real Sonos, a Raspberry Pi 4, SSH, and real music.
 

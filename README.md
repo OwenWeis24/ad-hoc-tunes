@@ -79,9 +79,14 @@ repeats.
 
 **Output selection**
 
+While the interface is open, every program plays into a virtual output named `ad-hoc-tunes`,
+which forwards the sound to the output selected here:
+
+- **Local device:** adds a delay of about 40 ms. `+` `-` set the volume of this device.
 - **Sonos speaker:** receives all system audio as one continuous stream, and the computer is
-  silent. The previous output is restored on exit, including after a crash.
-- **Local device:** becomes the system default and remains so after exit.
+  silent.
+
+The previous system output is restored on exit, including after a crash.
 
 Pause and seek are heard on a Sonos speaker after about two seconds, the length of the
 stream's delay.

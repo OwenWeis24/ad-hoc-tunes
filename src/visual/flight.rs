@@ -6,7 +6,7 @@
 
 use super::neon::{Film, Light, Style};
 use super::transition::noise;
-use super::{Canvas, Palette};
+use super::{Canvas, Palette, quick};
 
 /// The size of a copy when it appears and when it is gone, where 1 fills the
 /// screen.
@@ -32,10 +32,14 @@ pub struct Flight {
     /// How far the copies have come. Every whole number brings a new one.
     way: f64,
     turn: f64,
+    colors: Option<Colors>,
 }
 
-/// The colours of a palette, worked out once for each picture.
-struct Colors(Vec<Light>);
+/// The colours of a palette, worked out only once.
+struct Colors {
+    palette: Palette,
+    colors: Vec<Light>,
+}
 
 impl Colors {
     fn new(palette: Palette) -> Self {
@@ -49,13 +53,13 @@ impl Colors {
                 colors.push([r, g, b].map(|part| f32::from(part) * light));
             }
         }
-        Self(colors)
+        Self { palette, colors }
     }
 
     fn get(&self, light: f32, hue: f32) -> Light {
         let light = ((light * LIGHTS as f32) as usize).min(LIGHTS - 1);
-        let hue = (hue.rem_euclid(1.0) * HUES as f32) as usize % HUES;
-        self.0[light * HUES + hue]
+        let hue = (quick::part(hue) * HUES as f32) as usize % HUES;
+        self.colors[light * HUES + hue]
     }
 }
 
@@ -74,20 +78,24 @@ impl Flight {
     }
 
     /// The light of a picture as it is.
-    pub fn still(canvas: &Canvas, palette: Palette, style: Style, film: &mut Film) {
-        let colors = Colors::new(palette);
+    pub fn still(&mut self, canvas: &Canvas, palette: Palette, style: Style, film: &mut Film) {
+        let colors = colors(&mut self.colors, palette);
         let width = canvas.width().max(1);
-        for (n, (cell, light)) in canvas.cells().iter().zip(film.light_mut()).enumerate() {
-            let grainy = style == Style::Dots && !cell.is_line();
-            if cell.light > 0.03 && (!grainy || grain(n % width, n / width, cell.light)) {
-                add(light, colors.get(cell.light, cell.hue));
+        let rows = canvas.cells().chunks(width);
+        for (row, (cells, lights)) in rows.zip(film.light_mut().chunks_mut(width)).enumerate() {
+            for (column, (cell, light)) in cells.iter().zip(lights).enumerate() {
+                let grainy = style == Style::Dots && !cell.is_line();
+                if cell.light > 0.03 && (!grainy || grain(column, row, cell.light)) {
+                    add(light, colors.get(cell.light, cell.hue));
+                }
             }
         }
     }
 
     /// The light of all the copies.
-    pub fn draw(&self, canvas: &Canvas, palette: Palette, copies: usize, film: &mut Film) {
-        let colors = Colors::new(palette);
+    pub fn draw(&mut self, canvas: &Canvas, palette: Palette, copies: usize, film: &mut Film) {
+        let colors = colors(&mut self.colors, palette);
+        let lights = film.light_mut();
         let (width, height) = (canvas.width(), canvas.height());
         let cells = canvas.cells();
         let middle = (width as f32 / 2.0, height as f32 / 2.0);
@@ -108,18 +116,18 @@ impl Flight {
             // Only the part of the window that the copy reaches.
             let reach = radius * RIM * size;
             let rows = span(middle.1, reach, height);
-            let columns = span(middle.0, reach * canvas.tall(), width);
             for row in rows {
                 let y = (row as f32 + 0.5 - middle.1) * canvas.tall();
                 let near = (row as f32 + 0.5).min(height as f32 - row as f32 - 0.5) / zone.1;
-                for column in columns.clone() {
+                let wide = (reach * canvas.tall()).powi(2) - y * y;
+                if wide <= 0.0 {
+                    continue;
+                }
+                let lights = &mut lights[row * width..][..width];
+                for column in span(middle.0, wide.sqrt(), width) {
                     // Lengths are in columns, because cells can be high.
                     let x = column as f32 + 0.5 - middle.0;
                     let (across, down) = (x * cos + y * sin, y * cos - x * sin);
-                    let far = across.hypot(down) / (radius * canvas.tall());
-                    if far >= RIM {
-                        continue;
-                    }
                     let (from_x, from_y) = (across + middle.0, down / canvas.tall() + middle.1);
                     if from_x < 0.0 || from_y < 0.0 {
                         continue;
@@ -132,28 +140,41 @@ impl Flight {
                     if cell.light <= 0.03 {
                         continue;
                     }
-                    let off = (from_x.fract() - 0.5).hypot(from_y.fract() - 0.5);
-                    if size > 1.0 && off > grain {
-                        continue;
+                    if size > 1.0 {
+                        let (x, y) = (from_x - from_column as f32, from_y - from_row as f32);
+                        if quick::length(x - 0.5, y - 0.5) > grain {
+                            continue;
+                        }
                     }
                     // One after another, or a whole copy would appear at once.
                     let turn = noise(from_column, from_row);
                     let own = (fade * 2.0 - turn).clamp(0.0, 1.0);
-                    // Scenes that fill the window get a soft, round edge.
-                    let rim = ((RIM - far) / (RIM - 0.8)).min(1.0);
-                    let side = (column as f32 + 0.5).min(width as f32 - column as f32 - 0.5);
-                    let edge = near.min(side / zone.0).min(1.0);
                     // Dark cells are left out one by one, as on the still picture.
-                    if own * rim <= 0.0 || (!cell.is_line() && cell.light * 1.6 < turn) {
+                    if own <= 0.0 || (!cell.is_line() && cell.light * 1.6 < turn) {
                         continue;
                     }
+                    // Scenes that fill the window get a soft, round edge.
+                    let far = quick::length(across, down) / (radius * canvas.tall());
+                    let rim = ((RIM - far) / (RIM - 0.8)).clamp(0.0, 1.0);
+                    let side = (column as f32 + 0.5).min(width as f32 - column as f32 - 0.5);
+                    let edge = near.min(side / zone.0).min(1.0);
                     let color = colors.get(cell.light, cell.hue + hue);
-                    let light = &mut film.light_mut()[row * width + column];
-                    add(light, color.map(|part| part * own * rim * edge));
+                    add(
+                        &mut lights[column],
+                        color.map(|part| part * own * rim * edge),
+                    );
                 }
             }
         }
     }
+}
+
+/// Those of this palette. Made anew only if it is another one than before.
+fn colors(known: &mut Option<Colors>, palette: Palette) -> &Colors {
+    if known.as_ref().is_some_and(|known| known.palette != palette) {
+        *known = None;
+    }
+    known.get_or_insert_with(|| Colors::new(palette))
 }
 
 /// How far a copy reaches, where 1 is the largest circle in the window.

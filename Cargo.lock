@@ -12,6 +12,7 @@ dependencies = [
  "roxmltree",
  "rtrb",
  "rustix",
+ "signal-hook",
  "socket2",
  "symphonia",
  "symphonia-opus",

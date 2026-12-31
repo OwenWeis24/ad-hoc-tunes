@@ -12,7 +12,9 @@ use std::f32::consts::TAU;
 use std::time::Duration;
 
 pub use crate::visual::Glyph as Cell;
-use crate::visual::{BANDS, Backdrop, Clock, Dice, Film, Light, Signals, Sound, Style, Terminal};
+use crate::visual::{
+    BANDS, Backdrop, Clock, Dice, Film, Light, Signals, Sound, Style, Terminal, quick,
+};
 use change::Transition;
 use orbits::{Gene, Rule};
 use settings::Parts;
@@ -247,6 +249,7 @@ impl Act {
         let edge = settings.share(Knob::Edge);
         let zone = (width as f32 * edge / 2.0, height as f32 * edge / 2.0);
         let copies = settings.copies();
+        let turns = Copy::all(copies);
         let groups = settings.get(Knob::Orbits).max(1) as usize;
         let hue = self.hue + settings.get(Knob::Hue) as f32 / 360.0;
         let range = settings.get(Knob::HueRange) as f32 / 360.0;
@@ -281,7 +284,7 @@ impl Act {
                 let strength = bright * (0.42 + 0.95 * shape * note);
                 let full = color.map(|part| part * strength);
                 for (n, (x, y)) in points.iter().take(shown).enumerate() {
-                    let far = x.hypot(*y);
+                    let far = quick::length(*x, *y);
                     if far * size > corner {
                         continue;
                     }
@@ -294,8 +297,8 @@ impl Act {
                     let angle = turn + layer.swirl * 2.0 / (0.4 + far);
                     let (sin, cos) = angle.sin_cos();
                     let at = ((x * cos - y * sin) * size, (x * sin + y * cos) * size);
-                    for copy in 0..(copies * 2).max(1) {
-                        let (x, y) = mirrored(at, copy, copies);
+                    for turn in &turns {
+                        let (x, y) = turn.of(at);
                         let column = middle.0 + x * scale.0;
                         let row = middle.1 - y * scale.1;
                         // How far inside the window it is with all of its dots.
@@ -310,8 +313,8 @@ impl Act {
                         }
                         let color = full.map(|part| part * own * seen);
                         let first = (
-                            column.floor() as isize - (grown - 1) / 2,
-                            row.floor() as isize - (grown - 1) / 2,
+                            quick::floor(column) as isize - (grown - 1) / 2,
+                            quick::floor(row) as isize - (grown - 1) / 2,
                         );
                         for dy in 0..grown {
                             for dx in 0..grown {
@@ -506,14 +509,28 @@ impl Wallpaper {
     }
 }
 
-/// A copy of a point: turned, and every second one mirrored.
-fn mirrored((x, y): (f32, f32), copy: usize, copies: usize) -> (f32, f32) {
-    if copies == 0 {
-        return (x, y);
+/// How a copy of the pattern lies: turned, and every second one mirrored.
+struct Copy {
+    side: f32,
+    sin: f32,
+    cos: f32,
+}
+
+impl Copy {
+    /// All of them, or only the pattern itself if there are to be none.
+    fn all(copies: usize) -> Vec<Self> {
+        let copy = |n: usize| {
+            let (sin, cos) = ((n / 2) as f32 / copies.max(1) as f32 * TAU).sin_cos();
+            let side = if n % 2 == 1 { -1.0 } else { 1.0 };
+            Self { side, sin, cos }
+        };
+        (0..(copies * 2).max(1)).map(copy).collect()
     }
-    let y = if copy % 2 == 1 { -y } else { y };
-    let (sin, cos) = ((copy / 2) as f32 / copies as f32 * TAU).sin_cos();
-    (x * cos - y * sin, x * sin + y * cos)
+
+    fn of(&self, (x, y): (f32, f32)) -> (f32, f32) {
+        let y = y * self.side;
+        (x * self.cos - y * self.sin, x * self.sin + y * self.cos)
+    }
 }
 
 /// A pure colour. Blue tubes would look much darker than green ones, so they get

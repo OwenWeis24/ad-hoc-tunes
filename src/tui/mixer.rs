@@ -16,15 +16,23 @@ const LOOK: Duration = Duration::from_secs(1);
 pub enum Turn {
     Computer(i32),
     Speaker(i32),
-    /// Whose volume is meant from now on.
-    Use(Option<SocketAddrV4>),
+    /// Whose volumes are meant from now on.
+    Use(Used),
+}
+
+/// Where the sound goes.
+#[derive(Default)]
+pub struct Used {
+    /// An output by its name, or the default one.
+    pub sink: Option<String>,
+    pub speaker: Option<SocketAddrV4>,
 }
 
 /// Ends when the sender is dropped.
 pub fn start(news: Sender<News>) -> Sender<Turn> {
     let (sender, turns) = channel();
     thread::spawn(move || {
-        let mut speaker = None;
+        let (mut speaker, mut sink) = (None, None);
         let mut last = None;
         loop {
             let (mut computer_by, mut speaker_by) = (0, 0);
@@ -38,14 +46,17 @@ pub fn start(news: Sender<News>) -> Sender<Turn> {
                 match turn {
                     Turn::Computer(by) => computer_by += by,
                     Turn::Speaker(by) => speaker_by += by,
-                    Turn::Use(other) => {
-                        speaker = other.map(GroupVolume::new);
-                        speaker_by = 0;
+                    Turn::Use(used) => {
+                        speaker = used.speaker.map(GroupVolume::new);
+                        sink = used.sink;
+                        (computer_by, speaker_by) = (0, 0);
+                        // Even if the numbers are the same as before.
+                        last = None;
                     }
                 }
             }
             let computer = output::service()
-                .and_then(|service| output::change_volume(&service, computer_by))
+                .and_then(|service| output::change_volume(&service, sink.as_deref(), computer_by))
                 .map_err(|error| error.to_string());
             let group = speaker.map(|speaker| {
                 match speaker_by {

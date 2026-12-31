@@ -11,6 +11,7 @@ mod four;
 mod motion;
 mod neon;
 mod palette;
+pub(crate) mod quick;
 mod settings;
 mod shapes;
 mod transition;
@@ -483,7 +484,7 @@ impl Show {
         let copies = settings.get(Knob::ZoomLayers, 0).max(1) as usize;
         match settings.get(Knob::Zoom, 0) {
             _ if width * height == 0 => {}
-            0 => Flight::still(canvas, palette, style, &mut self.film),
+            0 => self.flight.still(canvas, palette, style, &mut self.film),
             direction => {
                 let speed = share(Knob::ZoomSpeed) * (0.7 + 1.6 * sound.level + 1.1 * sound.rush);
                 let speed = speed * settings.pace(self.layer.stage.index);

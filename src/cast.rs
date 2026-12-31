@@ -208,6 +208,11 @@ impl Cast {
         self.state
     }
 
+    /// Whether the speaker has yet to begin, so that asking more often pays off.
+    pub fn is_starting(&self) -> bool {
+        !self.played && !self.paused && self.failed_polls == 0
+    }
+
     fn ask_position(&mut self) -> Option<Duration> {
         let asked = Instant::now();
         let position = self.transport.position().unwrap_or(None);

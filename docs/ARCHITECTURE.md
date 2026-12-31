@@ -22,7 +22,7 @@ One package (library plus a thin binary) and one development tool, `xtask`.
 | `tone_stream` | The network slice behind `stream-tone` | `cast`, `stream`, `test_tone`, `audio`, `domain` |
 | `test_tone` | The end-to-end slice behind `test-tone` | `stream`, `audio`, `domain` |
 | `visual` | The visualizer: `Ear` turns samples into bands, level and beat; 17 scenes draw them on an ASCII `Canvas`; palettes, settings, transitions and the mix | `audio`, `domain` |
-| `detour` | Switching the computer's output away and safely back | `pulse` |
+| `detour` | The output `ad-hoc-tunes` that every program plays into, where it leads, and the way back | `pulse` |
 | `wallpaper` | The wallpaper: `orbits` (formulas), `settings` (one table), and the layers, light and glow | `visual` |
 | `config` | The settings files, and the delay that `stream-system` tells the visualizer | `visual`, `wallpaper` |
 | `tui` | The full-screen interface: `app` (state and keys), `view` (drawing), `background` (light or dark), `mixer` (volumes), `mod` (threads) | `config`, `detour`, `system_stream`, `visual`, `wallpaper`, `player`, `capture`, `output`, `cast`, `sonos`, `discovery`, `media`, `audio`, `domain` |
@@ -57,6 +57,9 @@ chosen speaker -> its group coordinator
   -> poll GetMediaInfo and GetTransportInfo until it stops
 ```
 
+Speakers found before are asked directly while the search runs, so they are listed at once.
+Their addresses are in the file `speakers` beside the settings. One that is gone is ignored.
+
 A typed address skips the search. Any one player knows the whole system, so its
 answer gives every name, address and group in one request. Only the address is
 taken from a device's URLs; the paths are Sonos's fixed ones.
@@ -90,6 +93,13 @@ own thread, exactly as for `play`; keys become its `Input`s and its notices come
 a channel. Two helper threads end by themselves: one reads titles and lengths, one searches
 for speakers. `app` touches neither terminal nor player, so its tests are plain function
 calls, and `view` is tested by drawing into memory.
+
+The main thread never waits for a speaker. The thread of a new stream first waits for the
+one before it, which may have the same speaker and has the same port.
+
+`screen` writes each picture in one piece, marked so that terminals show it only when it is
+complete, and sends only the colours that change. While nothing sounds, the lists are drawn
+ten times per second; a key is still answered at once.
 
 ## The visualizer
 
@@ -126,18 +136,28 @@ check that it is ASCII, moves, is never nearly empty, never jumps, and obeys eve
 `cargo test --release --test scenes -- --ignored` does so for a whole loop. `cargo test --release --lib gallery -- --ignored
 --nocapture` prints it.
 
-### Switching the computer's output
+### The output in the middle
 
-While a speaker has the system audio, `detour` makes an output that nobody hears the default
-one, and `system_stream` records it. A second process of this program (`hold-output`) owns that
-output. It waits for the end of a pipe, which the system closes however the interface dies, and
-then restores the old default and removes its own. It has a process group of its own, so
-Ctrl-C and a closing terminal do not reach it.
+```text
+every program -> ad-hoc-tunes (null output) -> loopback module -> output of this computer
+                                            -> system_stream   -> Sonos
+```
+
+While the interface is open, `detour` makes an output of its own the default one. A second
+process of this program (`hold-output`) owns it and takes wishes, one per line, through a pipe:
+`to <output>` or `away`. When the pipe ends, which the system sees to however the interface dies,
+or on SIGTERM, SIGHUP, SIGINT or SIGQUIT, it restores the old default and removes its modules.
+
+It locks a file beside the service's socket and notes the old default there. SIGKILL cannot be
+handled, but it frees the lock: the next start then finds an output that nobody has a claim to,
+goes back to the noted one and removes it. `play` does this too.
 
 `Ui::reconcile` compares, for every picture, the speaker that should get the system audio
 (`App::speaker`) with the one that does. The stream runs for as long as a speaker is chosen.
-Our own music plays on the default output without naming it, so the service takes it to the
-detour and back while it plays.
+Our own music plays on the default output without naming it, so it takes the same way.
+
+`Ui::route` leads the detour to the chosen output of this computer. If that disappears, the sound
+goes to the output from before, or to any other.
 
 `mixer` is a thread for both volumes, so a slow speaker cannot hold up the picture. It looks
 once a second and adds up the keys that arrive in between.

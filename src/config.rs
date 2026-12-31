@@ -3,6 +3,7 @@
 
 use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
+use std::str::FromStr;
 use std::time::Duration;
 
 use crate::visual::Settings;
@@ -31,6 +32,47 @@ pub fn load(path: &Path) -> io::Result<(Settings, Vec<String>)> {
 
 pub fn load_wallpaper(path: &Path) -> io::Result<(wallpaper::Settings, Vec<String>)> {
     read(path, wallpaper::Settings::from_text)
+}
+
+/// Where speakers were last time, beside the settings.
+pub struct KnownSpeakers(Option<PathBuf>);
+
+/// More than any home has.
+const MOST_SPEAKERS: usize = 32;
+
+impl KnownSpeakers {
+    pub fn new() -> Self {
+        Self(path().map(|path| path.with_file_name("speakers")))
+    }
+
+    /// None at all if that cannot be read: a search finds them as well.
+    pub fn get<Address: FromStr>(&self) -> Vec<Address> {
+        let text = self.0.as_ref().map(std::fs::read_to_string);
+        let text = text.and_then(Result::ok).unwrap_or_default();
+        let addresses = text.lines().filter_map(|line| line.trim().parse().ok());
+        addresses.take(MOST_SPEAKERS).collect()
+    }
+
+    /// Keeps the old ones if none were found, for example away from home.
+    pub fn remember(&self, found: &[impl ToString]) {
+        let mut found: Vec<String> = found.iter().map(ToString::to_string).collect();
+        found.sort();
+        found.dedup();
+        if found.is_empty() || found == self.get::<String>() {
+            return;
+        }
+        if let Some(path) = &self.0 {
+            let text: String = found.iter().map(|address| address.clone() + "\n").collect();
+            // Only the next search is slower without it.
+            let _ = save(path, &text);
+        }
+    }
+}
+
+impl Default for KnownSpeakers {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 fn read<T: Default>(path: &Path, parse: fn(&str) -> T) -> io::Result<T> {
@@ -109,6 +151,17 @@ impl Drop for Telling {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn known_speakers_are_kept_until_others_are_found() {
+        let folder = std::env::temp_dir().join(format!("tunes-known-{}", std::process::id()));
+        let known = KnownSpeakers(Some(folder.join("speakers")));
+        assert!(known.get::<String>().is_empty());
+        known.remember(&["192.0.2.2:1400", "192.0.2.1:1400", "192.0.2.2:1400"]);
+        known.remember(&[] as &[String]);
+        assert_eq!(known.get::<String>(), ["192.0.2.1:1400", "192.0.2.2:1400"]);
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
     use crate::visual::Knob;
 
     #[test]

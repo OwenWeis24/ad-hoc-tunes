@@ -1,4 +1,4 @@
-use std::f32::consts::{PI, TAU};
+use std::f32::consts::TAU;
 
 use super::Frame;
 use crate::domain::SampleRate;
@@ -14,8 +14,17 @@ const TILT_FROM_HZ: f32 = 1000.0;
 /// How strong each band of notes is, from low to high, for display.
 pub struct Spectrum {
     window: Vec<f32>,
+    /// Cosine and sine of every angle that the transform needs.
+    angles: Vec<(f32, f32)>,
     re: Vec<f32>,
     im: Vec<f32>,
+    /// The square of how strong each frequency is.
+    power: Vec<f32>,
+    rate: SampleRate,
+    /// Of every band the first and last frequency, and how much it is raised.
+    places: Vec<(usize, usize, f32)>,
+    /// For which rate and how many bands those are.
+    places_for: Option<(SampleRate, usize)>,
 }
 
 impl Spectrum {
@@ -28,40 +37,74 @@ impl Spectrum {
             window: (0..Self::FRAMES)
                 .map(|n| 0.5 - 0.5 * (n as f32 * step).cos())
                 .collect(),
+            angles: (0..Self::FRAMES / 2)
+                .map(|n| (-(n as f32) * step).sin_cos())
+                .map(|(sin, cos)| (cos, sin))
+                .collect(),
             re: vec![0.0; Self::FRAMES],
             im: vec![0.0; Self::FRAMES],
+            power: vec![0.0; Self::FRAMES / 2],
+            rate: SampleRate::CD,
+            places: Vec::new(),
+            places_for: None,
         }
     }
 
     /// Fills `bands` with levels from 0.0 to 1.0. Missing frames count as silence.
     pub fn analyse(&mut self, frames: &[Frame], rate: SampleRate, bands: &mut [f32]) {
+        self.hear(frames, rate);
+        self.levels(1.0, bands);
+    }
+
+    /// Takes in what `levels` then tells about.
+    pub fn hear(&mut self, frames: &[Frame], rate: SampleRate) {
+        self.rate = rate;
         self.re.fill(0.0);
         self.im.fill(0.0);
         for ((re, window), frame) in self.re.iter_mut().zip(&self.window).zip(frames) {
             *re = (frame.left + frame.right) / 2.0 * window;
         }
-        transform(&mut self.re, &mut self.im);
+        transform(&mut self.re, &mut self.im, &self.angles);
+        for (power, (re, im)) in self.power.iter_mut().zip(self.re.iter().zip(&self.im)) {
+            *power = re * re + im * im;
+        }
+    }
 
-        let hz_per_bin = rate.hz() as f32 / Self::FRAMES as f32;
-        let highest = HIGHEST_HZ.min(rate.hz() as f32 / 2.0);
-        let count = bands.len() as f32;
-        let edge = |band: f32| LOWEST_HZ * (highest / LOWEST_HZ).powf(band / count);
-        for (index, band) in bands.iter_mut().enumerate() {
-            let (low, high) = (edge(index as f32), edge(index as f32 + 1.0));
-            let first = ((low / hz_per_bin).round() as usize).max(1);
-            let last = ((high / hz_per_bin).round() as usize)
-                .max(first + 1)
-                .min(Self::FRAMES / 2);
-            let peak = (first.min(last - 1)..last)
-                .map(|bin| self.re[bin].hypot(self.im[bin]))
+    /// The bands of what was heard last, as if it had been `gain` times as loud.
+    pub fn levels(&mut self, gain: f32, bands: &mut [f32]) {
+        let wanted = Some((self.rate, bands.len()));
+        if self.places_for != wanted {
+            self.places = places(self.rate, bands.len());
+            self.places_for = wanted;
+        }
+        for (band, (first, last, tilt)) in bands.iter_mut().zip(&self.places) {
+            let peak = self.power[*first..*last]
+                .iter()
+                .copied()
                 .fold(0.0, f32::max);
+            let peak = peak.sqrt() * gain;
             // A full-scale sine through this window peaks at a quarter of the length.
             let level = 20.0 * (peak * 4.0 / Self::FRAMES as f32).max(1e-9).log10();
-            let tilt = TILT_DB_PER_OCTAVE * ((low * high).sqrt() / TILT_FROM_HZ).log2();
             // Silence must stay silence, however much a band is raised.
             *band = ((level + tilt) / RANGE_DB + 1.0).clamp(0.0, 1.0);
         }
     }
+}
+
+fn places(rate: SampleRate, count: usize) -> Vec<(usize, usize, f32)> {
+    let hz_per_bin = rate.hz() as f32 / Spectrum::FRAMES as f32;
+    let highest = HIGHEST_HZ.min(rate.hz() as f32 / 2.0);
+    let edge = |band: usize| LOWEST_HZ * (highest / LOWEST_HZ).powf(band as f32 / count as f32);
+    let place = |band: usize| {
+        let (low, high) = (edge(band), edge(band + 1));
+        let first = ((low / hz_per_bin).round() as usize).max(1);
+        let last = ((high / hz_per_bin).round() as usize)
+            .max(first + 1)
+            .min(Spectrum::FRAMES / 2);
+        let tilt = TILT_DB_PER_OCTAVE * ((low * high).sqrt() / TILT_FROM_HZ).log2();
+        (first.min(last - 1), last, tilt)
+    };
+    (0..count).map(place).collect()
 }
 
 impl Default for Spectrum {
@@ -70,8 +113,9 @@ impl Default for Spectrum {
     }
 }
 
-/// The usual in-place Fourier transform for a power of two.
-fn transform(re: &mut [f32], im: &mut [f32]) {
+/// The usual in-place Fourier transform for a power of two. `angles` has the cosine
+/// and sine for half a turn in as many steps as half the size.
+fn transform(re: &mut [f32], im: &mut [f32], angles: &[(f32, f32)]) {
     let size = re.len();
     let mut j = 0;
     for i in 1..size {
@@ -89,7 +133,7 @@ fn transform(re: &mut [f32], im: &mut [f32]) {
     let mut half = 1;
     while half < size {
         for k in 0..half {
-            let (sin, cos) = (-PI * k as f32 / half as f32).sin_cos();
+            let (cos, sin) = angles[k * (size / 2 / half)];
             for a in (k..size).step_by(2 * half) {
                 let b = a + half;
                 let (x, y) = (re[b] * cos - im[b] * sin, re[b] * sin + im[b] * cos);

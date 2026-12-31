@@ -1,3 +1,4 @@
+use super::quick;
 use crate::audio::{Frame, Spectrum};
 use crate::domain::SampleRate;
 
@@ -45,13 +46,13 @@ impl Sound {
     /// The strength at a place between the lowest (0.0) and highest note (1.0).
     pub fn at(&self, place: f32) -> f32 {
         let place = place.clamp(0.0, 1.0) * (BANDS - 1) as f32;
-        let (low, part) = (place as usize, place.fract());
+        let (low, part) = (place as usize, place - place as usize as f32);
         self.bands[low] * (1.0 - part) + self.bands[(low + 1).min(BANDS - 1)] * part
     }
 
     /// The same on a circle, where both ends must meet: low, high and low again.
     pub fn around(&self, turn: f32) -> f32 {
-        let turn = turn.rem_euclid(1.0);
+        let turn = quick::part(turn);
         self.at(1.0 - (turn * 2.0 - 1.0).abs())
     }
 }
@@ -97,7 +98,8 @@ impl Ear {
     /// Takes the latest samples, `dt` seconds after the last call. No samples
     /// mean silence.
     pub fn hear(&mut self, frames: &[Frame], rate: SampleRate, dt: f32) {
-        self.spectrum.analyse(frames, rate, &mut self.exact);
+        self.spectrum.hear(frames, rate);
+        self.spectrum.levels(1.0, &mut self.exact);
         let loudest = frames
             .iter()
             .map(|frame| frame.left.abs().max(frame.right.abs()))
@@ -113,7 +115,7 @@ impl Ear {
             right: frame.right / self.peak,
         }));
         let mut bands = [0.0; BANDS];
-        self.spectrum.analyse(&self.even, rate, &mut bands);
+        self.spectrum.levels(1.0 / self.peak, &mut bands);
         let strongest = bands.iter().copied().fold(0.0, f32::max);
         self.top = strongest.max(self.top * fade);
 

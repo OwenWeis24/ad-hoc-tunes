@@ -65,7 +65,7 @@ fn search_reports_each_speaker_once_without_naming_a_player() {
         ssdp_reply(mock.address),
     ]);
     let mut found = Vec::new();
-    let report = find(&search(target, 1300), |speaker, _| {
+    let report = find(&search(target, 1300), &[], |speaker, _| {
         found.push((speaker.room.clone(), speaker.address));
         ControlFlow::Continue(())
     });
@@ -76,9 +76,28 @@ fn search_reports_each_speaker_once_without_naming_a_player() {
         .map(|(address, _)| *address)
         .collect();
     assert_eq!(failed, [dead]);
-    // Two searches in 1.3 s, each answered by five packets.
+    // Three searches in 1.3 s, each answered by five packets.
     let attempt = &report.attempts[0];
-    assert_eq!((attempt.sent, attempt.replies, attempt.ignored), (2, 6, 4));
+    assert_eq!((attempt.sent, attempt.replies, attempt.ignored), (3, 9, 6));
+}
+
+#[test]
+fn a_known_speaker_is_there_at_once_and_a_lost_one_is_not_missed() {
+    let mock = gallery(Behaviour::Normal);
+    let silent = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let silent = SocketAddrV4::new(Ipv4Addr::LOCALHOST, silent.local_addr().unwrap().port());
+    let dead = SocketAddrV4::new(Ipv4Addr::LOCALHOST, free_port());
+    let known = [silent, dead, mock.address];
+    let start = Instant::now();
+    let mut found = Vec::new();
+    // Nobody answers the search itself.
+    let report = find(&search(ssdp(vec![]), 300), &known, |speaker, _| {
+        found.push((speaker.room.clone(), start.elapsed()));
+        ControlFlow::Continue(())
+    });
+    assert_eq!(found.len(), 1);
+    assert!(found[0].1 < Duration::from_millis(200), "{found:?}");
+    assert!(report.unreachable.is_empty());
 }
 
 #[test]
@@ -91,7 +110,7 @@ fn a_silent_device_delays_nobody_and_a_match_ends_the_search() {
     let target = ssdp(vec![ssdp_reply(silent_address), ssdp_reply(mock.address)]);
     let start = Instant::now();
     let mut first = None;
-    find(&search(target, 30_000), |_, _| {
+    find(&search(target, 30_000), &[], |_, _| {
         first = Some(start.elapsed());
         ControlFlow::Break(())
     });
@@ -105,7 +124,7 @@ fn an_unusable_interface_does_not_stop_the_others() {
     let mut search = search(ssdp(vec![ssdp_reply(mock.address)]), 400);
     search.interfaces.insert(0, Ipv4Addr::new(192, 0, 2, 77));
     let mut count = 0;
-    let report = find(&search, |_, _| {
+    let report = find(&search, &[], |_, _| {
         count += 1;
         ControlFlow::Continue(())
     });
@@ -117,7 +136,9 @@ fn an_unusable_interface_does_not_stop_the_others() {
 
 #[test]
 fn an_unanswered_search_shows_that_it_was_sent() {
-    let report = find(&search(ssdp(vec![]), 300), |_, _| ControlFlow::Continue(()));
+    let report = find(&search(ssdp(vec![]), 300), &[], |_, _| {
+        ControlFlow::Continue(())
+    });
     let text = report.attempts[0].to_string();
     assert!(text.starts_with("from 127.0.0.1: 1 requests sent, 0 replies on UDP port"));
 }

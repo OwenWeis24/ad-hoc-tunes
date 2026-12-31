@@ -2,7 +2,7 @@
 
 use std::f32::consts::{PI, TAU};
 
-use super::{Canvas, Scene, Tick};
+use super::{Canvas, Scene, Tick, quick};
 
 pub type V3 = [f32; 3];
 
@@ -63,6 +63,8 @@ pub fn see([x, y, z]: V3) -> (f32, f32, f32) {
 #[derive(Default)]
 struct Surface {
     points: Vec<V3>,
+    /// Sine and cosine of the second angle.
+    round: Vec<(f32, f32)>,
 }
 
 struct Skin {
@@ -73,42 +75,50 @@ struct Skin {
 }
 
 impl Surface {
-    fn draw(
+    /// `shape` takes the first angle and gives a function of the second one, by its
+    /// number and its sine and cosine. So what belongs to a whole ring is worked
+    /// out once for all of its points.
+    fn draw<Ring: Fn(usize, (f32, f32)) -> V3>(
         &mut self,
         canvas: &mut Canvas,
         (us, vs): (usize, usize),
         turn: Turn,
         skin: &Skin,
-        shape: impl Fn(f32, f32) -> V3,
+        shape: impl Fn(f32) -> Ring,
     ) {
-        let (us, vs) = (us.max(8), vs.max(8));
         self.points.clear();
+        self.round.clear();
+        self.round
+            .extend((0..vs).map(|v| (v as f32 / vs as f32 * TAU).sin_cos()));
         for u in 0..us {
-            for v in 0..vs {
-                let (u, v) = (u as f32 / us as f32, v as f32 / vs as f32);
-                self.points.push(turn.apply(shape(u * TAU, v * TAU)));
-            }
+            let ring = shape(u as f32 / us as f32 * TAU);
+            let round = self.round.iter().enumerate();
+            self.points
+                .extend(round.map(|(v, angle)| turn.apply(ring(v, *angle))));
         }
-        let at = |u: usize, v: usize| self.points[u * vs + v];
         // The ends need not meet with the same orientation, so no wrapping in u.
-        for u in 0..us - 1 {
-            for v in 0..vs {
-                let (pu, pv) = (u as f32 / us as f32, v as f32 / vs as f32);
-                if skin.lattice && (pu * 34.0).fract() > 0.45 && (pv * 12.0).fract() > 0.3 {
+        let rings = self.points.chunks(vs);
+        for (u, (ring, next)) in rings.clone().zip(rings.skip(1)).enumerate() {
+            for (v, (here, beside)) in ring.iter().copied().zip(next).enumerate() {
+                let (x, y, near) = see(here);
+                let (column, row) = canvas.place(x, y);
+                // Most points are behind others, and their light does not matter.
+                if canvas.hides(column, row, near) {
                     continue;
                 }
-                let here = at(u, v);
-                let across = sub(at(u + 1, v), here);
-                let along = sub(at(u, (v + 1) % vs), here);
+                let (pu, pv) = (u as f32 / us as f32, v as f32 / vs as f32);
+                if skin.lattice && quick::part(pu * 34.0) > 0.45 && quick::part(pv * 12.0) > 0.3 {
+                    continue;
+                }
+                let across = sub(*beside, here);
+                let along = sub(ring[if v + 1 == vs { 0 } else { v + 1 }], here);
                 let mut normal = normal(cross(across, along));
                 // Seen from the back, the other side is what is lit.
                 if dot(normal, [here[0], here[1], here[2] + EYE]) > 0.0 {
                     normal = normal.map(|part| -part);
                 }
                 let lit = dot(normal, LAMP).max(0.0);
-                let (x, y, near) = see(here);
                 let light = 0.12 + 0.75 * lit + 0.5 * lit.powi(12) + (near - 1.0) * 0.4;
-                let (column, row) = canvas.place(x, y);
                 canvas.set(column, row, near, light.max(0.1), (skin.hue)(pu, pv), 0);
             }
         }
@@ -123,7 +133,7 @@ fn steps(canvas: &Canvas, length: f32) -> usize {
         (true, true) => (45.0, 1.0),
         (false, _) => (45.0, 2.0),
     };
-    (canvas.unit().min(most) * fine * length * 1.25) as usize
+    ((canvas.unit().min(most) * fine * length * 1.25) as usize).max(8)
 }
 
 #[derive(Default)]
@@ -140,12 +150,19 @@ impl Scene for Donut {
             hue: |u, v| u + v * 0.5,
             lattice: false,
         };
-        self.0.draw(canvas, counts, turn, &skin, |u, v| {
+        let waves: Vec<f32> = (0..counts.1)
+            .map(|v| v as f32 / counts.1 as f32 * TAU)
+            .map(|v| 0.16 * (0.5 + 0.5 * (v * 6.0 + spin).cos()))
+            .collect();
+        let waves = &waves;
+        self.0.draw(canvas, counts, turn, &skin, |u| {
             // The spectrum stands on the skin and runs around the ring.
-            let ripple = sound.around(u / TAU) * 0.16 * (0.5 + 0.5 * (v * 6.0 + spin).cos());
-            let radius = tube + ripple;
-            let ring = 0.58 + radius * v.cos();
-            [ring * u.cos(), radius * v.sin(), ring * u.sin()]
+            let (note, (su, cu)) = (sound.around(u / TAU), u.sin_cos());
+            move |v, (sv, cv)| {
+                let radius = tube + note * waves[v];
+                let ring = 0.58 + radius * cv;
+                [ring * cu, radius * sv, ring * su]
+            }
         });
     }
 }
@@ -187,7 +204,7 @@ impl Scene for Knot {
             hue: |u, _| u * 3.0,
             lattice: false,
         };
-        self.0.draw(canvas, counts, turn, &skin, |u, v| {
+        self.0.draw(canvas, counts, turn, &skin, |u| {
             let (before, here, after) = (centre(u - 0.02), centre(u), centre(u + 0.02));
             let forward = normal(sub(after, before));
             let sum = [
@@ -199,8 +216,9 @@ impl Scene for Knot {
             let up = cross(side, forward);
             let radius =
                 0.075 + 0.03 * sound.bass + 0.02 * sound.beat + 0.075 * sound.around(u / TAU * 2.0);
-            let (sin, cos) = v.sin_cos();
-            std::array::from_fn(|i| here[i] + radius * (cos * side[i] + sin * up[i]))
+            move |_, (sin, cos)| {
+                std::array::from_fn(|i| here[i] + radius * (cos * side[i] + sin * up[i]))
+            }
         });
     }
 }
@@ -218,26 +236,28 @@ impl Scene for Klein {
             lattice: true,
         };
         let size = 0.42 + 0.03 * sound.bass + 0.05 * sound.beat;
-        self.0.draw(canvas, counts, turn, &skin, |u, v| {
+        self.0.draw(canvas, counts, turn, &skin, |u| {
             // The usual formula for the bottle; half a turn of u closes it.
             let u = u / 2.0;
-            let ((su, cu), (sv, cv)) = (u.sin_cos(), v.sin_cos());
+            let (su, cu) = u.sin_cos();
             let swell = 1.0 + 0.5 * sound.around(u / PI);
-            let (sv, cv) = (sv * swell, cv * swell);
             let (c2, c4) = (cu * cu, cu.powi(4));
             let c6 = c4 * c2;
-            let x = -2.0 / 15.0
-                * cu
-                * (3.0 * cv - 30.0 * su + 90.0 * c4 * su - 60.0 * c6 * su + 5.0 * cu * cv * su);
-            let y = -1.0 / 15.0
-                * su
-                * (3.0 * cv - 3.0 * c2 * cv - 48.0 * c4 * cv + 48.0 * c6 * cv - 60.0 * su
-                    + 5.0 * cu * cv * su
-                    - 5.0 * c2 * cu * cv * su
-                    - 80.0 * c4 * cu * cv * su
-                    + 80.0 * c6 * cu * cv * su);
-            let z = 2.0 / 15.0 * (3.0 + 5.0 * cu * su) * sv;
-            [x * size, (2.0 - y) * size, z * size]
+            move |_, (sv, cv)| {
+                let (sv, cv) = (sv * swell, cv * swell);
+                let x = -2.0 / 15.0
+                    * cu
+                    * (3.0 * cv - 30.0 * su + 90.0 * c4 * su - 60.0 * c6 * su + 5.0 * cu * cv * su);
+                let y = -1.0 / 15.0
+                    * su
+                    * (3.0 * cv - 3.0 * c2 * cv - 48.0 * c4 * cv + 48.0 * c6 * cv - 60.0 * su
+                        + 5.0 * cu * cv * su
+                        - 5.0 * c2 * cu * cv * su
+                        - 80.0 * c4 * cu * cv * su
+                        + 80.0 * c6 * cu * cv * su);
+                let z = 2.0 / 15.0 * (3.0 + 5.0 * cu * su) * sv;
+                [x * size, (2.0 - y) * size, z * size]
+            }
         });
     }
 }

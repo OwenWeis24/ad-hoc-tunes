@@ -4,12 +4,15 @@
 mod app;
 mod background;
 mod mixer;
+mod screen;
 mod view;
 
 use std::io;
 use std::num::NonZeroUsize;
 use std::ops::ControlFlow;
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -33,10 +36,12 @@ use crate::wallpaper;
 
 pub use app::Choice;
 use app::{Action, App, Mode, System};
-use mixer::Turn;
+use mixer::{Turn, Used};
 
 /// About 30 pictures per second.
 const FRAME_TIME: Duration = Duration::from_millis(33);
+/// The lists hardly change while nothing sounds. A key is still answered at once.
+const SILENT_TIME: Duration = Duration::from_millis(100);
 /// Titles and lengths are read ahead for this many files at most, because that
 /// opens each one.
 const READ_AHEAD: usize = 500;
@@ -131,6 +136,8 @@ struct Stream {
     number: u32,
     place: Place,
     input: Sender<system_stream::Input>,
+    /// It is not wanted any more, perhaps before it has begun.
+    over: Arc<AtomicBool>,
     thread: JoinHandle<()>,
 }
 
@@ -143,7 +150,7 @@ pub fn run(setup: Setup) -> io::Result<()> {
     let folder = setup.folder.clone();
     let mut app = App::new(setup);
     read_ahead(&app, &sender);
-    let mut terminal = ratatui::try_init()?;
+    let mut terminal = screen::open()?;
     app.terminal = background::look();
     if !view::is_exact() {
         // A colour that is only similar would not match.
@@ -152,6 +159,9 @@ pub fn run(setup: Setup) -> io::Result<()> {
     let mut ui = Ui {
         session: None,
         stream: None,
+        leaving: None,
+        detour: None,
+        sink: None,
         streams: 0,
         stream_delay: None,
         mixer: mixer::start(sender.clone()),
@@ -177,16 +187,33 @@ pub fn run(setup: Setup) -> io::Result<()> {
         ui.act(&mut app, Action::Choose(choice));
     }
     let result = ui.run(&mut app, &news, &mut terminal);
-    ratatui::restore();
+    screen::close();
     // After the terminal is back, because a speaker may take a moment to stop.
     ui.stop();
     ui.stop_stream(&mut app);
+    if let Some(leaving) = ui.leaving.take() {
+        let _ = leaving.join();
+    }
+    // It would look for a new output when ours is gone.
+    ui.device = None;
+    ui.detour = None;
     result.and(ui.save(&mut app))
+}
+
+fn start_detour() -> Result<Detour, Box<dyn std::error::Error>> {
+    Ok(Detour::start(&std::env::current_exe()?)?)
 }
 
 struct Ui {
     session: Option<Session>,
     stream: Option<Stream>,
+    /// The stream before, while its speaker stops. The next one waits for it,
+    /// and the picture for neither.
+    leaving: Option<JoinHandle<()>>,
+    /// What every program plays into. `None` if that is not possible.
+    detour: Option<Detour>,
+    /// The output of this computer that is heard now, if the detour leads to one.
+    sink: Option<String>,
     /// How many streams there have been.
     streams: u32,
     stream_delay: Option<Duration>,
@@ -271,7 +298,7 @@ impl Ui {
         &mut self,
         app: &mut App,
         news: &Receiver<News>,
-        terminal: &mut ratatui::DefaultTerminal,
+        terminal: &mut screen::Terminal,
     ) -> io::Result<()> {
         loop {
             self.send(Input::Status);
@@ -298,6 +325,8 @@ impl Ui {
                 app.show.settings.frame_time()
             } else if app.shows_wallpaper() {
                 app.wall.settings.frame_time()
+            } else if app.silent {
+                SILENT_TIME
             } else {
                 FRAME_TIME
             };
@@ -368,7 +397,11 @@ impl Ui {
                 self.device = None;
                 self.retry_device = Some(Instant::now() + DEVICE_RETRY);
             } else {
-                app.listening = Some(device.capture.output());
+                app.listening = Some(match (&self.sink, app.place()) {
+                    // Everything is recorded from our own output, which says nothing.
+                    (Some(_), Some(choice)) => choice.name.clone(),
+                    _ => device.capture.output(),
+                });
             }
         }
         let rate = SampleRate::new(DEVICE_RATE).unwrap_or(SampleRate::CD);
@@ -420,6 +453,12 @@ impl Ui {
                 read_ahead(app, &self.sender);
             }
             News::Volumes { computer, speaker } => {
+                if computer.is_none() && self.sink.is_some() {
+                    // Unplugged. The sound goes to another output.
+                    app.back_to_computer();
+                    self.route(app);
+                    app.say("That output is gone. The sound goes to another one.".into());
+                }
                 app.computer_volume = computer;
                 app.speaker_volume = speaker;
             }
@@ -443,7 +482,7 @@ impl Ui {
                     if app.place().is_none() {
                         self.search(app);
                     }
-                    self.follow_speaker(app);
+                    self.route(app);
                     app.say(format!("The sound is back on this computer: {reason}"));
                 }
             }
@@ -476,19 +515,9 @@ impl Ui {
                 }
             }
             Action::Search => self.search(app),
-            Action::Choose(choice) => {
-                self.follow_speaker(app);
-                // Gives the output back that was the default before, which must
-                // not happen after the next step.
+            Action::Choose(_) => {
                 self.reconcile(app);
-                if let Place::Computer {
-                    service,
-                    sink: Some(sink),
-                } = &choice.place
-                    && let Err(error) = output::set_default(service, sink)
-                {
-                    app.say(error.to_string());
-                }
+                self.route(app);
             }
             Action::PauseSystem => {
                 if let Some(stream) = &self.stream {
@@ -511,12 +540,34 @@ impl Ui {
         }
     }
 
-    fn follow_speaker(&self, app: &App) {
-        let speaker = match app.place().map(|choice| &choice.place) {
-            Some(Place::Speaker { coordinator, .. }) => Some(*coordinator),
-            _ => None,
-        };
-        let _ = self.mixer.send(Turn::Use(speaker));
+    /// Leads the detour to the chosen output of this computer. A speaker gets the
+    /// sound from its stream instead. The volumes follow.
+    fn route(&mut self, app: &mut App) {
+        let mut used = Used::default();
+        self.sink = None;
+        match app.place().map(|choice| &choice.place) {
+            Some(Place::Speaker { coordinator, .. }) => used.speaker = Some(*coordinator),
+            Some(Place::Computer { sink, .. }) => {
+                let passed = match self.detour.take().map_or_else(start_detour, Ok) {
+                    Ok(mut detour) => detour
+                        .pass_to(sink.as_deref())
+                        // If not, its end gives the computer its own output back.
+                        .map(|name| (detour, name))
+                        .map_err(|error| error.to_string()),
+                    Err(error) => Err(error.to_string()),
+                };
+                match passed {
+                    Ok((detour, name)) => {
+                        self.detour = Some(detour);
+                        used.sink = Some(name.clone());
+                        self.sink = Some(name);
+                    }
+                    Err(error) => app.say(error),
+                }
+            }
+            None => {}
+        }
+        let _ = self.mixer.send(Turn::Use(used));
     }
 
     /// Lets the computer's sound go where the user wants it, with our own music
@@ -539,6 +590,14 @@ impl Ui {
         else {
             return;
         };
+        let kept = match self.detour.take().map_or_else(start_detour, Ok) {
+            Ok(mut detour) => {
+                let kept = detour.keep();
+                self.detour = Some(detour);
+                kept.map_err(|error| error.to_string())
+            }
+            Err(error) => Err(error.to_string()),
+        };
         self.streams += 1;
         let number = self.streams;
         let (input, inputs) = channel();
@@ -550,11 +609,21 @@ impl Ui {
             buffer: SPEAKER_BUFFER,
             timing: Timing::default(),
         };
+        let before = self.leaving.take();
+        let over = Arc::new(AtomicBool::new(false));
+        let is_over = Arc::clone(&over);
         let thread = thread::spawn(move || {
+            // It may have the same speaker, and has the same port.
+            if let Some(before) = before {
+                let _ = before.join();
+            }
+            if is_over.load(Ordering::Acquire) {
+                return;
+            }
             let stream = || -> Result<(), Box<dyn std::error::Error>> {
+                // Without the detour both would be heard, one after the other.
+                kept?;
                 let service = output::service()?;
-                // Undone when this ends, before anybody hears of the end.
-                let _detour = Detour::start(&std::env::current_exe()?)?;
                 stream_system(&service, target, &inputs, |notice| {
                     let _ = sender.send(News::System(number, notice));
                 })?;
@@ -568,15 +637,18 @@ impl Ui {
             number,
             place,
             input,
+            over,
             thread,
         });
     }
 
-    /// Waits until the speaker is free and the computer has its output back.
+    /// The speaker is told in the background: one that does not answer would keep
+    /// the picture waiting for seconds.
     fn stop_stream(&mut self, app: &mut App) {
         if let Some(stream) = self.stream.take() {
+            stream.over.store(true, Ordering::Release);
             let _ = stream.input.send(system_stream::Input::Quit);
-            let _ = stream.thread.join();
+            self.leaving = Some(stream.thread);
         }
         self.stream_delay = None;
         app.system = None;
@@ -687,12 +759,16 @@ impl Ui {
         thread::spawn(move || {
             match Search::everywhere(port) {
                 Ok(search) => {
-                    find(&search, |speaker, home| {
+                    let known = config::KnownSpeakers::new();
+                    let mut addresses = Vec::new();
+                    find(&search, &known.get(), |speaker, home| {
+                        addresses.push(speaker.address);
                         if let Some(choice) = Choice::speaker(speaker, home, port) {
                             let _ = sender.send(News::Found(choice));
                         }
                         ControlFlow::Continue(())
                     });
+                    known.remember(&addresses);
                 }
                 Err(error) => {
                     let _ = sender.send(News::Message(format!("Cannot search: {error}")));

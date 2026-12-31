@@ -47,7 +47,7 @@ impl Choice {
     pub fn computer(service: &Path) -> Self {
         Self {
             name: "This computer".into(),
-            detail: "default output".into(),
+            detail: "your usual output".into(),
             place: Place::Computer {
                 service: service.to_owned(),
                 sink: None,

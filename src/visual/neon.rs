@@ -78,6 +78,9 @@ const LEVELS: f32 = 24.0;
 /// The same for few colours, which is much less to send.
 const FEW_LEVELS: f32 = 8.0;
 const RAMP: &[u8] = b" .,:;=+*#%@";
+/// What is left of an old light below this is nothing. It could not be seen, and
+/// numbers that get smaller for ever are slow to calculate with.
+const GONE: f32 = 0.002;
 
 /// A picture made of light, which fades slowly if one wants trails.
 pub struct Film {
@@ -89,6 +92,9 @@ pub struct Film {
     light: Vec<Light>,
     /// Light per character, blurred.
     glow: Vec<Light>,
+    /// Room for blurring.
+    old: Vec<Light>,
+    sums: Vec<Light>,
     cells: Vec<Glyph>,
 }
 
@@ -100,6 +106,8 @@ impl Film {
             size: (0, 0),
             light: Vec::new(),
             glow: Vec::new(),
+            old: Vec::new(),
+            sums: Vec::new(),
             cells: Vec::new(),
         }
     }
@@ -114,7 +122,8 @@ impl Film {
             self.light.fill([0.0; 3]);
         } else {
             for light in self.light.iter_mut().flatten() {
-                *light *= stay;
+                let left = *light * stay;
+                *light = if left < GONE { 0.0 } else { left };
             }
         }
     }
@@ -146,7 +155,7 @@ impl Film {
         self.blur(strength);
         let (across, down) = self.style.dots();
         let (width, height) = self.size;
-        let levels = if self.few { FEW_LEVELS } else { LEVELS };
+        let levels = &Levels::new(if self.few { FEW_LEVELS } else { LEVELS });
         let paint = |light: Light| {
             let color = rgb(light, 1.0, levels);
             match backdrop {
@@ -168,9 +177,9 @@ impl Film {
         };
         let light = &self.light;
         let at = |column: usize, row: usize| light[row * width * across + column];
-        let cells = (0..width * height).map(|index| {
-            let (column, row) = (index % width, index / width);
-            let halo = self.glow[index].map(|part| part * strength * 0.55);
+        let places = (0..height).flat_map(|row| (0..width).map(move |column| (column, row)));
+        let cells = places.zip(&self.glow).map(|((column, row), glow)| {
+            let halo = glow.map(|part| part * strength * 0.55);
             // Where nothing glows, the terminal has nothing to do.
             let glow = rgb(halo, 0.62, levels);
             let paper = match backdrop {
@@ -241,7 +250,8 @@ impl Film {
             }
             cell
         });
-        self.cells = cells.collect();
+        self.cells.clear();
+        self.cells.extend(cells);
     }
 
     /// Spreads the light of every character over its neighbours.
@@ -254,22 +264,25 @@ impl Film {
             return;
         }
         let share = 1.0 / (across * down) as f32;
-        for (index, light) in self.light.iter().enumerate() {
-            let (column, row) = (index % (width * across), index / (width * across));
-            let glow = &mut self.glow[row / down * width + column / across];
-            for (glow, light) in glow.iter_mut().zip(light) {
-                *glow += light * share;
+        for (row, lights) in self.light.chunks(width * across).enumerate() {
+            let glow = &mut self.glow[row / down * width..][..width];
+            for (glow, lights) in glow.iter_mut().zip(lights.chunks(across)) {
+                for light in lights {
+                    for (glow, light) in glow.iter_mut().zip(light) {
+                        *glow += light * share;
+                    }
+                }
             }
         }
         // Two rounds of a plain mean look much like a soft lamp. Characters are
         // twice as high as wide, so it reaches twice as many columns.
         for _ in 0..2 {
-            for row in self.glow.chunks_mut(width) {
-                smooth(row, 0, 1, width, 3);
+            self.old.clone_from(&self.glow);
+            for (row, old) in self.glow.chunks_mut(width).zip(self.old.chunks(width)) {
+                smooth(row, old, 1, 3, &mut self.sums);
             }
-            for column in 0..width {
-                smooth(&mut self.glow, column, width, height, 1);
-            }
+            self.old.clone_from(&self.glow);
+            smooth(&mut self.glow, &self.old, width, 1, &mut self.sums);
         }
     }
 }
@@ -303,38 +316,59 @@ fn over(under: Rgb, light: Rgb) -> Rgb {
     )
 }
 
+/// The numbers of a colour, rounded to a few levels.
+struct Levels {
+    most: f32,
+    bytes: [u8; LEVELS as usize + 1],
+}
+
+impl Levels {
+    /// At most `LEVELS`.
+    fn new(most: f32) -> Self {
+        let byte = |n: usize| (n as f32 / most * 255.0) as u8;
+        Self {
+            most,
+            bytes: std::array::from_fn(byte),
+        }
+    }
+}
+
 /// Light that is stronger than a colour can be turns towards white.
-fn rgb(light: Light, most: f32, levels: f32) -> Rgb {
+fn rgb(light: Light, most: f32, levels: &Levels) -> Rgb {
     let over = (brightest(light) - 1.0).max(0.0) * 0.35;
     let [r, g, b] = light.map(|part| {
         let part = (part + over).clamp(0.0, 1.0).min(most);
-        ((part * levels).round() / levels * 255.0) as u8
+        levels.bytes[((part * levels.most + 0.5) as usize).min(levels.bytes.len() - 1)]
     });
     (r, g, b)
 }
 
-/// The mean of each value and `reach` neighbours on either side, along a line
-/// that begins at `first` and takes every `step`th value.
-fn smooth(values: &mut [Light], first: usize, step: usize, count: usize, reach: usize) {
-    let line: Vec<Light> = (0..count).map(|n| values[first + n * step]).collect();
-    let mut sum = [0.0f32; 3];
-    let add = |sum: &mut Light, value: Light, sign: f32| {
-        for (sum, part) in sum.iter_mut().zip(value) {
-            *sum += part * sign;
+/// The mean of each line and `reach` lines on either side. A line is `width`
+/// values that lie side by side. `sums` is only room to work in.
+fn smooth(new: &mut [Light], old: &[Light], width: usize, reach: usize, sums: &mut Vec<Light>) {
+    let line = |n: usize| old.get(n * width..(n + 1) * width);
+    let add = |sums: &mut [Light], line: &[Light], sign: f32| {
+        for (sum, light) in sums.iter_mut().flatten().zip(line.iter().flatten()) {
+            *sum += light * sign;
         }
     };
-    for value in line.iter().take(reach) {
-        add(&mut sum, *value, 1.0);
+    sums.clear();
+    sums.resize(width, [0.0; 3]);
+    for line in (0..reach).filter_map(line) {
+        add(sums, line, 1.0);
     }
-    for n in 0..count {
-        if let Some(value) = line.get(n + reach) {
-            add(&mut sum, *value, 1.0);
+    let count = (2 * reach + 1) as f32;
+    for (n, new) in new.chunks_mut(width).enumerate() {
+        if let Some(next) = line(n + reach) {
+            add(sums, next, 1.0);
         }
-        if let Some(gone) = n.checked_sub(reach + 1) {
-            add(&mut sum, line[gone], -1.0);
+        if let Some(gone) = n.checked_sub(reach + 1).and_then(line) {
+            add(sums, gone, -1.0);
         }
-        // Rounding must not leave less than nothing.
-        values[first + n * step] = sum.map(|part| part.max(0.0) / (2 * reach + 1) as f32);
+        for (new, sum) in new.iter_mut().flatten().zip(sums.iter().flatten()) {
+            // Rounding must not leave less than nothing.
+            *new = sum.max(0.0) / count;
+        }
     }
 }
 

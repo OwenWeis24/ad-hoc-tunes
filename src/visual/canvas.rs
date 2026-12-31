@@ -39,6 +39,8 @@ impl Cell {
 pub struct Canvas {
     /// How many times as high as wide a cell is.
     tall: f32,
+    /// See `unit()`.
+    unit: f32,
     /// Whether solid shapes may be made of fewer points.
     pub sparse: bool,
     width: usize,
@@ -50,14 +52,17 @@ pub struct Canvas {
 
 impl Canvas {
     pub fn new(width: usize, height: usize) -> Self {
-        Self {
+        let mut canvas = Self {
             tall: 2.0,
+            unit: 0.0,
             sparse: false,
             width,
             height,
             cells: vec![Cell::default(); width * height],
             near: vec![f32::MIN; width * height],
-        }
+        };
+        canvas.measure();
+        canvas
     }
 
     pub fn clear(&mut self, width: usize, height: usize) {
@@ -66,10 +71,16 @@ impl Canvas {
         self.cells.resize(width * height, Cell::default());
         self.near.clear();
         self.near.resize(width * height, f32::MIN);
+        self.measure();
+    }
+
+    fn measure(&mut self) {
+        self.unit = (self.width as f32 / self.tall).min(self.height as f32) / 2.0;
     }
 
     pub fn set_tall(&mut self, tall: f32) {
         self.tall = tall;
+        self.measure();
     }
 
     pub fn tall(&self) -> f32 {
@@ -112,7 +123,7 @@ impl Canvas {
 
     /// Rows per unit. A unit has as many columns or, with high cells, more.
     pub fn unit(&self) -> f32 {
-        (self.width as f32 / self.tall).min(self.height as f32) / 2.0
+        self.unit
     }
 
     /// Column and row of a point, which may be outside.
@@ -138,6 +149,12 @@ impl Canvas {
         let inside =
             column >= 0.0 && row >= 0.0 && column < self.width as f32 && row < self.height as f32;
         inside.then(|| row as usize * self.width + column as usize)
+    }
+
+    /// Whether something at least as near is there already, or it is outside.
+    pub fn hides(&self, column: f32, row: f32, near: f32) -> bool {
+        self.index(column, row)
+            .is_none_or(|index| near <= self.near[index])
     }
 
     /// Sets a cell by column and row, unless something nearer is there.
@@ -193,6 +210,16 @@ impl Canvas {
     /// Calculates light and hue for every cell, or for every nth one, which its
     /// neighbours then share.
     pub fn shade(&mut self, stride: usize, mut f: impl FnMut(f32, f32) -> (f32, f32)) {
+        self.shade_many(stride, |[x], y| [f(x, y)]);
+    }
+
+    /// The same for `N` places of a row at a time, which processors can do in
+    /// hardly more time than one.
+    pub fn shade_many<const N: usize>(
+        &mut self,
+        stride: usize,
+        mut f: impl FnMut([f32; N], f32) -> [(f32, f32); N],
+    ) {
         let stride = stride.max(1);
         // Characters are high, so columns are left out before rows are.
         let rows = if self.is_fine() {
@@ -201,18 +228,21 @@ impl Canvas {
             stride.div_ceil(2)
         };
         for top in (0..self.height).step_by(rows) {
-            for left in (0..self.width).step_by(stride) {
-                let (x, y) = self.point(left, top);
-                let (light, hue) = f(x, y);
-                let light = if light.is_finite() {
-                    light.clamp(0.0, 1.0)
-                } else {
-                    0.0
-                };
-                let cell = Cell { ink: 0, light, hue };
-                for row in top..(top + rows).min(self.height) {
+            for first in (0..self.width).step_by(stride * N) {
+                let y = self.point(0, top).1;
+                let xs = std::array::from_fn(|n| self.point(first + n * stride, top).0);
+                for (n, (light, hue)) in f(xs, y).into_iter().enumerate() {
+                    let light = if light.is_finite() {
+                        light.clamp(0.0, 1.0)
+                    } else {
+                        0.0
+                    };
+                    let cell = Cell { ink: 0, light, hue };
+                    let left = (first + n * stride).min(self.width);
                     let end = (left + stride).min(self.width);
-                    self.cells[row * self.width + left..row * self.width + end].fill(cell);
+                    for row in top..(top + rows).min(self.height) {
+                        self.cells[row * self.width + left..row * self.width + end].fill(cell);
+                    }
                 }
             }
         }

@@ -1,6 +1,7 @@
 //! A connection to PipeWire or PulseAudio. Both speak PulseAudio's protocol on a
 //! local socket; `capture` records through it and `output` plays through it.
 
+use std::ffi::CStr;
 use std::fmt;
 use std::io::{self, BufReader, Read, Write};
 use std::os::unix::net::UnixStream;
@@ -19,7 +20,17 @@ pub const COMMANDS: u32 = u32::MAX;
 pub const FRAME_BYTES: usize = 8;
 /// The output that `detour` makes. Always the same name, because sound services
 /// remember every name they have seen.
-pub const OWN_OUTPUT: &str = "ad-hoc-tunes-sonos";
+pub const OWN_OUTPUT: &str = "ad-hoc-tunes";
+/// What earlier versions called it. They may have left one behind.
+pub const OLD_OUTPUT: &str = "ad-hoc-tunes-sonos";
+
+/// Whether this output is one that `detour` made.
+pub fn is_own(output: &CStr) -> bool {
+    [OWN_OUTPUT, OLD_OUTPUT]
+        .iter()
+        .any(|own| own.as_bytes() == output.to_bytes())
+}
+
 /// How often a waiting read looks at the stop flag.
 const TICK: Duration = Duration::from_millis(100);
 const REPLY_TIMEOUT: Duration = Duration::from_secs(3);
@@ -119,7 +130,7 @@ pub struct Connection {
 
 impl Connection {
     /// Connects and introduces this program. Every read gives up once `stop` is
-    /// set, and until `wait_forever` also when the service takes too long.
+    /// set, and until `wait_forever` also when an answer takes too long.
     pub fn open(service: &Path, stop: &Arc<AtomicBool>) -> Result<Self, Error> {
         let socket = UnixStream::connect(service)?;
         socket.set_read_timeout(Some(TICK))?;
@@ -174,6 +185,10 @@ impl Connection {
         command: &Command,
     ) -> Result<T, ProtocolError> {
         let sequence = self.send(command)?;
+        // Every answer has its own time, however long the connection lasts.
+        if let Some(deadline) = &mut self.socket.get_mut().deadline {
+            *deadline = Instant::now() + REPLY_TIMEOUT;
+        }
         let mut message = Vec::new();
         loop {
             self.receive(&mut message)?;

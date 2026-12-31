@@ -26,7 +26,7 @@ const SOURCE: &CStr = c"@DEFAULT_MONITOR@";
 const FRAGMENT: Duration = Duration::from_millis(20);
 /// How long the audio service may be away, for example while it restarts.
 const PATIENCE: Duration = Duration::from_secs(10);
-const RETRY: Duration = Duration::from_millis(250);
+const RETRY: Duration = Duration::from_millis(50);
 
 /// A running recording. Dropping it ends it.
 pub struct Capture {

@@ -15,7 +15,7 @@ use pulseaudio::protocol::{self, Command, ProtocolError};
 
 use crate::audio::Frame;
 use crate::domain::SampleRate;
-use crate::pulse::{COMMANDS, Connection, Done, FRAME_BYTES, OWN_OUTPUT, Writer, sample_spec};
+use crate::pulse::{COMMANDS, Connection, Done, FRAME_BYTES, Writer, is_own, sample_spec};
 
 pub use crate::pulse::{Error, service};
 
@@ -49,8 +49,8 @@ pub fn sinks(service: &Path) -> Result<Vec<Sink>, Error> {
     let clean = |text: &CString| text.to_string_lossy().replace(char::is_control, " ");
     Ok(sinks
         .iter()
-        // Nobody would hear anything there.
-        .filter(|sink| sink.name.to_bytes() != OWN_OUTPUT.as_bytes())
+        // That one leads to the others, and cannot lead to itself.
+        .filter(|sink| !is_own(&sink.name))
         .map(|sink| Sink {
             is_default: server.default_sink_name.as_ref() == Some(&sink.name),
             name: clean(&sink.name),
@@ -59,28 +59,25 @@ pub fn sinks(service: &Path) -> Result<Vec<Sink>, Error> {
         .collect())
 }
 
-/// Makes an output the default one, for every program.
-pub fn set_default(service: &Path, sink: &str) -> Result<(), Error> {
-    let mut connection = Connection::open(service, &Arc::default())?;
-    let name = CString::new(sink)
-        .map_err(|_| ProtocolError::Invalid("not the name of an output".into()))?;
-    let Done = connection.ask(&Command::SetDefaultSink(name))?;
-    Ok(())
-}
-
-/// The volume of the default output.
+/// The volume of an output.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Volume {
     pub percent: u8,
     pub muted: bool,
 }
 
-/// Changes the volume of the default output by some percent, never above 100,
-/// and returns what it is then. 0 only looks. Turning it up ends a mute.
-pub fn change_volume(service: &Path, by: i32) -> Result<Volume, Error> {
+/// Changes the volume of the named output, or of the default one, by some percent,
+/// never above 100, and returns what it is then. 0 only looks. Turning it up ends
+/// a mute.
+pub fn change_volume(service: &Path, sink: Option<&str>, by: i32) -> Result<Volume, Error> {
     let mut connection = Connection::open(service, &Arc::default())?;
-    let server: protocol::ServerInfo = connection.ask(&Command::GetServerInfo)?;
-    let name = server.default_sink_name;
+    let name = match sink {
+        Some(sink) => CString::new(sink).ok(),
+        None => {
+            let server: protocol::ServerInfo = connection.ask(&Command::GetServerInfo)?;
+            server.default_sink_name
+        }
+    };
     let sink: protocol::SinkInfo =
         connection.ask(&Command::GetSinkInfo(protocol::GetSinkInfo {
             index: None,

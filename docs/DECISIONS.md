@@ -161,6 +161,8 @@ The command line therefore looks the name up first.
 
 It is the usual library, MIT, and can draw into memory for tests. Only the `crossterm`
 feature is on. It brings `foldhash` (Zlib), which `deny.toml` allows for that crate only.
+Its own output to the terminal is not used, but about 200 lines of ours in `tui/screen.rs`: it
+wrote every picture in up to a hundred pieces and repeated colours that had not changed.
 The Fourier transform for the spectrum is ours, about 35 lines, because it needs one size only.
 
 Playing "on" something is an option, `--on`, because this computer is now the usual place.
@@ -193,7 +195,7 @@ so there is a correction by hand.
 The Mandelbrot dive turns round at a zoom of about 440,000. Further down, the view fills with
 a small copy of the set, which is black, or needs too many steps for every cell.
 
-## 17. Choosing a speaker switches the computer's output
+## 17. The computer plays into `ad-hoc-tunes`, which passes it on
 
 Recording the normal output would leave the computer playing along, a second or two ahead of
 the speaker. Muting it is no way out: with software volume the recording goes silent as well.
@@ -201,6 +203,12 @@ A null output works on both sound services.
 
 The cost is that something in the user's session must be undone. That is why a separate
 process does it, and why it reacts to a closed pipe and not to a message.
+
+This is so for outputs of this computer as well: the interface is the one place to choose where
+the sound goes, and closing it always puts everything back. Before, choosing one changed the
+system's default for good. The price is a delay of some 40 ms, and that new devices are not
+chosen by themselves while the interface is open. On this computer, `+` and `-` set the volume of
+the device that is heard, and our own output is kept at 100%.
 
 The interface may change the volume of a speaker, in steps of 2 and only by a key that is for
 nothing else. The command line still never does.

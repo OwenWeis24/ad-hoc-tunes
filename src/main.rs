@@ -162,7 +162,7 @@ fn main() -> ExitCode {
         }
         // Only for this program itself; see `detour`.
         (_, Some([detour::COMMAND])) => {
-            detour::hold(&mut io::stdin(), &mut io::stdout()).map_err(Into::into)
+            detour::hold(io::stdin(), &mut io::stdout()).map_err(Into::into)
         }
         (_, Some(["outputs"])) => list_outputs(),
         ([command, path], _) if command == "test-tone" => test_tone(path, 1),
@@ -495,11 +495,15 @@ fn test_tone(path: &OsString, seconds: u32) -> Outcome {
 fn list_speakers() -> Outcome {
     eprintln!("Searching for 4 seconds...");
     let mut any = false;
-    let report = find(&Search::everywhere(PORT)?, |speaker, home| {
+    let known = config::KnownSpeakers::new();
+    let mut addresses = Vec::new();
+    let report = find(&Search::everywhere(PORT)?, &known.get(), |speaker, home| {
+        addresses.push(speaker.address);
         print_speaker(speaker, home);
         any = true;
         ControlFlow::Continue(())
     });
+    known.remember(&addresses);
     explain(&report, !any);
     if any {
         Ok(())
@@ -558,7 +562,8 @@ fn choose(wanted: &str) -> Result<(Speaker, Household), Box<dyn Error>> {
     let is_wanted = |speaker: &Speaker| speaker.room.to_lowercase() == wanted.to_lowercase();
     let mut chosen = None;
     let mut seen = Vec::new();
-    let report = find(&Search::everywhere(PORT)?, |speaker, home| {
+    let known = config::KnownSpeakers::new().get();
+    let report = find(&Search::everywhere(PORT)?, &known, |speaker, home| {
         if is_wanted(speaker) {
             chosen = Some((speaker.clone(), home.clone()));
             return ControlFlow::Break(());
@@ -691,6 +696,8 @@ fn list_outputs() -> Outcome {
 /// This computer's output with that name or description, or its default one.
 fn on_computer(wanted: Option<&str>) -> Result<Option<Choice>, output::Error> {
     let service = output::service()?;
+    // Nobody would hear music on an output that was left behind.
+    let _ = detour::recover();
     let Some(wanted) = wanted else {
         return Ok(Some(Choice::computer(&service)));
     };

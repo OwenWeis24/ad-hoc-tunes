@@ -22,13 +22,26 @@ pub struct Report {
 /// Searches the network and reports each visible speaker once, as soon as it is
 /// known, until the search window closes or `on_speaker` breaks. A slow device
 /// does not delay the others.
+///
+/// Players at the `known` addresses are asked at once, without waiting for the
+/// network to find them. They may be gone, so nothing is said about failures.
 pub fn find(
     search: &Search,
+    known: &[SocketAddrV4],
     mut on_speaker: impl FnMut(&Speaker, &Household) -> ControlFlow<()>,
 ) -> Report {
     let stop = &AtomicBool::new(false);
     let (address_sender, addresses) = mpsc::channel();
     let (answer_sender, answers) = mpsc::channel();
+    for address in known.iter().copied().take(MAX_DEVICES) {
+        let answer = answer_sender.clone();
+        // Not in the scope below: the search must not wait for one that is gone.
+        thread::spawn(move || {
+            if let Ok(home) = household(address) {
+                let _ = answer.send((address, Ok(home)));
+            }
+        });
+    }
 
     thread::scope(|scope| {
         let searching = scope.spawn(move || search.run(stop, &address_sender));

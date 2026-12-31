@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -516,10 +516,18 @@ fn pactl(arguments: &[&str]) -> String {
     String::from_utf8(output.stdout).unwrap().trim().to_owned()
 }
 
+/// All tests with a real service change its default output, so only one may run at
+/// a time. One that failed does not stop the others.
+fn real_service() -> MutexGuard<'static, ()> {
+    static ALONE: Mutex<()> = Mutex::new(());
+    ALONE.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 /// Needs a throwaway sound service, because it adds an output.
 #[test]
 #[ignore = "needs PipeWire or PulseAudio"]
 fn real_service_plays_everything_at_the_right_speed() {
+    let _alone = real_service();
     let module = pactl(&["load-module", "module-null-sink", "sink_name=tunes_out"]);
     let path = service().unwrap();
     let found = sinks(&path).unwrap();
@@ -559,6 +567,7 @@ fn real_service_plays_everything_at_the_right_speed() {
 #[test]
 #[ignore = "needs PipeWire or PulseAudio"]
 fn real_service_is_switched_and_gets_its_output_back() {
+    let _alone = real_service();
     let default = || pactl(&["get-default-sink"]).trim().to_owned();
     let path = service().unwrap();
     let before = default();
@@ -569,17 +578,167 @@ fn real_service_is_switched_and_gets_its_output_back() {
         while default() == before && Instant::now() < until {
             thread::sleep(Duration::from_millis(50));
         }
-        assert!(default().starts_with("ad-hoc-tunes-sonos"), "{}", default());
+        assert!(default() == "ad-hoc-tunes", "{}", default());
         // Nobody should choose it, so it is not listed.
         assert!(sinks(&path).unwrap().iter().all(|sink| !sink.is_default));
-        assert_eq!(change_volume(&path, 0).unwrap().percent, 100);
-        assert_eq!(change_volume(&path, -35).unwrap().percent, 65);
-        assert_eq!(change_volume(&path, 90).unwrap().percent, 100);
+        assert_eq!(change_volume(&path, None, 0).unwrap().percent, 100);
+        assert_eq!(change_volume(&path, None, -35).unwrap().percent, 65);
+        assert_eq!(change_volume(&path, None, 90).unwrap().percent, 100);
     }
     let until = Instant::now() + Duration::from_secs(3);
     while default() != before && Instant::now() < until {
         thread::sleep(Duration::from_millis(50));
     }
     assert_eq!(default(), before);
-    assert!(!pactl(&["list", "short", "sinks"]).contains("ad-hoc-tunes-sonos"));
+    assert!(!pactl(&["list", "short", "modules"]).contains("ad-hoc-tunes"));
+}
+
+/// Every way for the process that holds the output to end, and an output that was
+/// left behind by an earlier run.
+#[test]
+#[ignore = "needs PipeWire or PulseAudio"]
+fn real_service_gets_its_output_back_however_the_holder_ends() {
+    let _alone = real_service();
+    let default = || pactl(&["get-default-sink"]).trim().to_owned();
+    let left = || pactl(&["list", "short", "modules"]).contains("ad-hoc-tunes");
+    let restored = |before: &str| {
+        let until = Instant::now() + Duration::from_secs(3);
+        while (default() != before || left()) && Instant::now() < until {
+            thread::sleep(Duration::from_millis(50));
+        }
+        default() == before && !left()
+    };
+    let hold = || {
+        let mut holder = std::process::Command::new(env!("CARGO_BIN_EXE_ad-hoc-tunes"))
+            .arg("hold-output")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut line = String::new();
+        let answer = holder.stdout.take().unwrap();
+        std::io::BufRead::read_line(&mut std::io::BufReader::new(answer), &mut line).unwrap();
+        assert_eq!(line, "ready\n");
+        holder
+    };
+    let before = default();
+    for signal in ["TERM", "HUP", "INT", "QUIT"] {
+        let mut holder = hold();
+        assert!(left());
+        let id = holder.id().to_string();
+        std::process::Command::new("kill")
+            .args(["-s", signal, &id])
+            .status()
+            .unwrap();
+        assert!(holder.wait().unwrap().success(), "{signal}");
+        assert!(restored(&before), "{signal}: {}", default());
+    }
+
+    // While one is at work, its output is not taken for a leftover.
+    let mut holder = hold();
+    assert!(!ad_hoc_tunes::detour::recover().unwrap());
+    assert!(left());
+    holder.kill().unwrap();
+    holder.wait().unwrap();
+    assert!(left(), "nothing can clean up after SIGKILL");
+    assert!(ad_hoc_tunes::detour::recover().unwrap());
+    assert!(restored(&before), "{}", default());
+
+    // Choosing a speaker again right after that works too, and goes back to the
+    // output from before and not to the leftover.
+    let mut holder = hold();
+    holder.kill().unwrap();
+    holder.wait().unwrap();
+    let program = Path::new(env!("CARGO_BIN_EXE_ad-hoc-tunes"));
+    drop(ad_hoc_tunes::detour::Detour::start(program).unwrap());
+    assert!(restored(&before), "{}", default());
+}
+
+/// The loudest sample that an output gets in half a second.
+fn peak(sink: &str) -> u16 {
+    let mut recorder = std::process::Command::new("parec")
+        .args(["--format=s16le", "--latency-msec=20"])
+        .args(["-d", &format!("{sink}.monitor")])
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut data = vec![0; 44_100 * 2 * 2 / 2];
+    std::io::Read::read_exact(&mut recorder.stdout.take().unwrap(), &mut data).unwrap();
+    recorder.kill().unwrap();
+    recorder.wait().unwrap();
+    data.chunks(2)
+        .map(|pair| i16::from_le_bytes([pair[0], pair[1]]).unsigned_abs())
+        .max()
+        .unwrap()
+}
+
+/// Sound from another program reaches exactly the output that was chosen.
+#[test]
+#[ignore = "needs PipeWire or PulseAudio"]
+fn real_service_passes_the_sound_to_the_chosen_output() {
+    let _alone = real_service();
+    let before = pactl(&["get-default-sink"]).trim().to_owned();
+    let modules = ["ad_hoc_one", "ad_hoc_two"].map(|name| {
+        let name = format!("sink_name={name}");
+        pactl(&["load-module", "module-null-sink", &name])
+            .trim()
+            .to_owned()
+    });
+    pactl(&["set-default-sink", "ad_hoc_one"]);
+    thread::sleep(Duration::from_millis(300));
+    let folder = std::env::temp_dir().join(format!("pass-{}.wav", std::process::id()));
+    let program = env!("CARGO_BIN_EXE_ad-hoc-tunes");
+    let written = std::process::Command::new(program)
+        .arg("test-tone")
+        .args([folder.to_str().unwrap(), "30"])
+        .status();
+    assert!(written.unwrap().success());
+    let mut other = std::process::Command::new("paplay")
+        .arg(&folder)
+        .spawn()
+        .unwrap();
+    thread::sleep(Duration::from_millis(500));
+
+    let heard = |one: bool, two: bool, when: &str| {
+        // PulseAudio keeps 2 s ready for an output without hardware.
+        let until = Instant::now() + Duration::from_secs(6);
+        loop {
+            let got = (peak("ad_hoc_one"), peak("ad_hoc_two"));
+            if (got.0 > 1000, got.1 > 1000) == (one, two) {
+                break;
+            }
+            assert!(Instant::now() < until, "{when}: {got:?}");
+        }
+    };
+    {
+        let mut detour = ad_hoc_tunes::detour::Detour::start(Path::new(program)).unwrap();
+        heard(true, false, "at the start");
+        assert_eq!(detour.pass_to(Some("ad_hoc_two")).unwrap(), "ad_hoc_two");
+        heard(false, true, "the other output");
+        detour.keep().unwrap();
+        heard(false, false, "for a speaker");
+        assert!(peak("ad-hoc-tunes") > 1000);
+        assert_eq!(detour.pass_to(None).unwrap(), "ad_hoc_one");
+        heard(true, false, "back");
+        assert_eq!(detour.pass_to(Some("unplugged")).unwrap(), "ad_hoc_one");
+        assert_eq!(pactl(&["get-default-sink"]).trim(), "ad-hoc-tunes");
+    }
+    thread::sleep(Duration::from_millis(300));
+    assert_eq!(pactl(&["get-default-sink"]).trim(), "ad_hoc_one");
+    heard(true, false, "after the end");
+    other.kill().unwrap();
+    other.wait().unwrap();
+    std::fs::remove_file(folder).unwrap();
+    // Without any output there was none to go back to, or only a stand-in that the
+    // service makes again by itself.
+    let sinks = pactl(&["list", "short", "sinks"]);
+    if sinks
+        .lines()
+        .any(|line| line.split('\t').nth(1) == Some(&before))
+    {
+        pactl(&["set-default-sink", &before]);
+    }
+    for module in modules {
+        pactl(&["unload-module", &module]);
+    }
 }

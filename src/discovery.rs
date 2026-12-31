@@ -17,6 +17,8 @@ const SEARCH: &[u8] = b"M-SEARCH * HTTP/1.1\r\n\
     MX: 1\r\n\
     ST: urn:schemas-upnp-org:device:ZonePlayer:1\r\n\r\n";
 const RESEND: Duration = Duration::from_secs(1);
+/// The second request comes sooner, because Wi-Fi often loses the first one.
+const SECOND: Duration = Duration::from_millis(300);
 /// How often a waiting search looks at its stop flag.
 const TICK: Duration = Duration::from_millis(100);
 const MAX_REPLY: usize = 2048;
@@ -99,7 +101,11 @@ impl Search {
         let start = Instant::now();
         let mut reply = [0; MAX_REPLY];
         while start.elapsed() < self.window && !stop.load(Ordering::Relaxed) {
-            if start.elapsed() >= RESEND * attempt.sent {
+            let due = match attempt.sent {
+                1 => SECOND,
+                sent => RESEND * sent.saturating_sub(1),
+            };
+            if start.elapsed() >= due {
                 socket.send_to(SEARCH, self.target)?;
                 attempt.sent += 1;
             }

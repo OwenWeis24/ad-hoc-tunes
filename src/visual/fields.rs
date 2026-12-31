@@ -3,33 +3,76 @@
 use std::f32::consts::{PI, TAU};
 
 use super::shapes::{Turn, V3, dot, normal};
-use super::{Canvas, Scene, Tick};
+use super::{Canvas, Scene, Tick, quick};
 
 /// Brightness that rises and falls evenly.
 fn triangle(x: f32) -> f32 {
-    1.0 - (x.rem_euclid(1.0) * 2.0 - 1.0).abs()
+    1.0 - (quick::part(x) * 2.0 - 1.0).abs()
 }
 
-/// How many steps until the point escapes, smoothed, or `None` if it does not.
-fn escape(mut x: f64, mut y: f64, cx: f64, cy: f64, limit: u32) -> Option<f32> {
-    // Points that come back to where they were never escape.
-    let (mut old_x, mut old_y, mut next_check) = (x, y, 8);
-    for n in 0..limit {
-        let (x2, y2) = (x * x, y * y);
-        if x2 + y2 > 64.0 {
-            let excess = ((x2 + y2).ln() / 64f64.ln()).log2();
-            return Some((f64::from(n) - excess) as f32);
+/// How many points are calculated side by side.
+const FEW: usize = 4;
+const MANY: usize = 8;
+
+/// Makes a function that tells for `N` points how many steps they need to escape,
+/// smoothed, or `None` for those that do not. It follows all of them until the
+/// last one is done, without a choice in between that depends on a single one.
+macro_rules! escape {
+    ($name:ident, $number:ident) => {
+        fn $name<const N: usize>(
+            (mut x, mut y): ([$number; N], [$number; N]),
+            (cx, cy): ([$number; N], [$number; N]),
+            limit: u32,
+        ) -> [Option<f32>; N] {
+            /// Between two looks at whether all are done.
+            const STEPS: u32 = 8;
+            const FAR: $number = 64.0;
+            let mut steps = [0.0; N];
+            // Points that come back to where they were never escape.
+            let (mut old_x, mut old_y, mut next_check) = (x, y, STEPS);
+            let mut n = 0;
+            while n < limit {
+                for _ in 0..STEPS {
+                    for i in 0..N {
+                        let (x2, y2) = (x[i] * x[i], y[i] * y[i]);
+                        let stays = x2 + y2 <= FAR;
+                        let new_y = 2.0 * x[i] * y[i] + cy[i];
+                        let new_x = x2 - y2 + cx[i];
+                        x[i] = if stays { new_x } else { x[i] };
+                        y[i] = if stays { new_y } else { y[i] };
+                        steps[i] += if stays { 1.0 } else { 0.0 };
+                    }
+                }
+                n += STEPS;
+                let is_done = |i: usize| {
+                    x[i] * x[i] + y[i] * y[i] > FAR || (x[i] == old_x[i] && y[i] == old_y[i])
+                };
+                if (0..N).all(is_done) {
+                    break;
+                }
+                if n >= next_check {
+                    (old_x, old_y, next_check) = (x, y, next_check * 2);
+                }
+            }
+            std::array::from_fn(|i| {
+                let size = x[i] * x[i] + y[i] * y[i];
+                let excess = (size.ln() / FAR.ln()).log2();
+                (size > FAR).then(|| (steps[i] - excess) as f32)
+            })
         }
-        y = 2.0 * x * y + cy;
-        x = x2 - y2 + cx;
-        if x == old_x && y == old_y {
-            return None;
-        }
-        if n == next_check {
-            (old_x, old_y, next_check) = (x, y, next_check * 2);
-        }
-    }
-    None
+    };
+}
+
+escape!(escape, f32);
+// Deep in the Mandelbrot set, places are closer together than an `f32` can tell.
+escape!(escape_exactly, f64);
+
+/// Whether a point is in one of the two largest parts of the Mandelbrot set. The
+/// steps for those would never end.
+fn is_inside((x, y): (f64, f64)) -> bool {
+    let (y2, away) = (y * y, x - 0.25);
+    let q = away * away + y2;
+    q * (q + away) <= 0.25 * y2 || (x + 1.0) * (x + 1.0) + y2 <= 0.0625
 }
 
 pub struct Mandelbrot;
@@ -49,21 +92,26 @@ impl Scene for Mandelbrot {
         let (shift, sound) = (tick.turn(0.25) / TAU, tick.sound);
         // The whole set is easier to recognise from further left.
         let (cx, cy) = (TARGET.0 + 0.1 * size, TARGET.1);
-        canvas.shade(tick.stride, |x, y| {
-            let middle = (x * x + y * y).sqrt();
-            let (x, y) = (f64::from(x) * size, f64::from(y) * size);
-            match escape(
-                0.0,
-                0.0,
-                cx + x * cos - y * sin,
-                cy + x * sin + y * cos,
-                limit,
-            ) {
+        canvas.shade_many(tick.stride, |xs: [f32; FEW], y| {
+            let place = xs.map(|x| {
+                let (x, y) = (f64::from(x) * size, f64::from(y) * size);
+                (cx + x * cos - y * sin, cy + x * sin + y * cos)
+            });
+            let steps = if place.into_iter().all(is_inside) {
+                [None; FEW]
+            } else {
+                let start = ([0.0; FEW], [0.0; FEW]);
+                escape_exactly(start, (place.map(|c| c.0), place.map(|c| c.1)), limit)
+            };
+            std::array::from_fn(|i| match steps[i] {
                 // Faint ripples, so that the inside is dark but never black.
-                None => (
-                    0.1 + (0.12 + 0.35 * sound.bass) * triangle(middle * 1.6 - 2.0 * shift),
-                    0.5 + shift,
-                ),
+                None => {
+                    let middle = quick::length(xs[i], y);
+                    (
+                        0.1 + (0.12 + 0.35 * sound.bass) * triangle(middle * 1.6 - 2.0 * shift),
+                        0.5 + shift,
+                    )
+                }
                 Some(n) => {
                     let ring = n.max(0.0).sqrt() * 0.9;
                     let glow = sound.around(ring * 0.25);
@@ -72,7 +120,7 @@ impl Scene for Mandelbrot {
                         ring * 0.2 + shift,
                     )
                 }
-            }
+            })
         });
     }
 }
@@ -86,15 +134,17 @@ impl Scene for Julia {
         let angle = tick.turn(0.13);
         let out = 1.03 + 0.035 * sound.bass;
         let (r, a) = (0.5 * out, angle);
-        let cx = f64::from(r * a.cos() - r * r * (2.0 * a).cos());
-        let cy = f64::from(r * a.sin() - r * r * (2.0 * a).sin());
+        let cx = r * a.cos() - r * r * (2.0 * a).cos();
+        let cy = r * a.sin() - r * r * (2.0 * a).sin();
         let (sin, cos) = tick.turn(0.1).sin_cos();
         let size = 1.25 - 0.1 * sound.beat;
         let shift = tick.turn(0.4) / TAU;
-        canvas.shade(tick.stride, |x, y| {
-            let (x, y) = (x * size, y * size);
-            let (x, y) = (f64::from(x * cos - y * sin), f64::from(x * sin + y * cos));
-            match escape(x, y, cx, cy, 160) {
+        canvas.shade_many(tick.stride, |xs: [f32; MANY], y| {
+            let start = (
+                xs.map(|x| (x * cos - y * sin) * size),
+                xs.map(|x| (x * sin + y * cos) * size),
+            );
+            escape(start, ([cx; MANY], [cy; MANY]), 160).map(|steps| match steps {
                 None => (0.95, shift),
                 Some(n) => {
                     let n = n.max(0.0);
@@ -105,7 +155,7 @@ impl Scene for Julia {
                         n * 0.02 + shift,
                     )
                 }
-            }
+            })
         });
     }
 }
@@ -130,11 +180,16 @@ impl Scene for Tunnel {
             let along = depth * 2.0 + ahead;
             // Twelve tiles make a full turn, so nothing jumps where an angle starts over.
             let twist = (angle + roll) / PI * 6.0 + depth * 0.8;
-            let tile = ((along.floor() + twist.floor()).rem_euclid(2.0)) * 0.55;
-            let seam = if along.fract() < 0.13 { 0.35 } else { 0.0 };
+            let tile = quick::part((quick::floor(along) + quick::floor(twist)) / 2.0) * 1.1;
+            let seam = if quick::part(along) < 0.13 { 0.35 } else { 0.0 };
             let fog = (radius * 1.5).min(1.0);
             // A pulse runs towards the viewer with every beat.
-            let ring = (-(radius - 1.6 * (1.0 - sound.beat)).powi(2) * 18.0).exp() * sound.beat;
+            let away = (radius - 1.6 * (1.0 - sound.beat)).powi(2) * 18.0;
+            let ring = if away < 9.0 {
+                (-away).exp() * sound.beat
+            } else {
+                0.0
+            };
             (
                 fog * (0.2 + tile + seam) + 0.6 * ring,
                 along * 0.06 + twist / 12.0,
@@ -145,18 +200,32 @@ impl Scene for Tunnel {
 
 pub struct Sponge;
 
-/// The distance to a Menger sponge: a cube from which crosses are cut, again
+/// `N` points: all x, all y and all z.
+type Points<const N: usize> = [[f32; N]; 3];
+
+/// The distances to a Menger sponge: a cube from which crosses are cut, again
 /// and again in every smaller cube that is left.
-fn sponge(p: V3) -> f32 {
-    let q = p.map(|part| part.abs() - 1.0);
-    let mut distance = q[0].max(q[1]).max(q[2]);
+fn sponge<const N: usize>(p: &Points<N>) -> [f32; N] {
+    // Unlike those of the standard library, these do not care for numbers gone
+    // wrong, which would cost time.
+    let more = |a: f32, b: f32| if a > b { a } else { b };
+    let less = |a: f32, b: f32| if a < b { a } else { b };
+    let mut distance: [f32; N] = std::array::from_fn(|i| {
+        let [x, y, z] = [p[0][i].abs(), p[1][i].abs(), p[2][i].abs()];
+        more(more(x, y), z) - 1.0
+    });
     let mut scale = 1.0;
     for _ in 0..3 {
-        let a = p.map(|part| (part * scale).rem_euclid(2.0) - 1.0);
+        for i in 0..N {
+            let cut = |part: f32| {
+                let part = quick::part(part * scale / 2.0) * 2.0 - 1.0;
+                (1.0 - 3.0 * part.abs()).abs()
+            };
+            let (x, y, z) = (cut(p[0][i]), cut(p[1][i]), cut(p[2][i]));
+            let cross = less(less(more(x, y), more(y, z)), more(z, x));
+            distance[i] = more(distance[i], (cross - 1.0) / (scale * 3.0));
+        }
         scale *= 3.0;
-        let [x, y, z] = a.map(|part| (1.0 - 3.0 * part.abs()).abs());
-        let cross = x.max(y).min(y.max(z)).min(z.max(x));
-        distance = distance.max((cross - 1.0) / scale);
     }
     distance
 }
@@ -176,38 +245,61 @@ impl Scene for Sponge {
         let eye = back([0.0, 0.0, -away]);
         let lamp = back(normal([-0.5, 0.8, -0.6]));
         let shift = tick.turn(0.3) / TAU;
-        canvas.shade(tick.stride, |x, y| {
-            let ray = back(normal([x * 0.55, y * 0.55, 1.0]));
-            // Rays that pass the ball around the cube need no work.
-            let closest = -dot(eye, ray);
-            let miss = away * away - closest * closest;
-            if miss > REACH * REACH {
-                return (0.0, 0.0);
-            }
-            let mut far = closest - (REACH * REACH - miss).sqrt();
-            for step in 0..48 {
-                let p: V3 = std::array::from_fn(|i| eye[i] + ray[i] * far);
-                let distance = sponge(p);
-                if distance < 0.004 {
-                    // The face that was hit shows in which direction it lies.
-                    let e = 0.004;
-                    let slope: V3 = std::array::from_fn(|i| {
-                        let mut q = p;
-                        q[i] += e;
-                        sponge(q) - distance
-                    });
-                    let lit = dot(normal(slope), lamp).max(0.0);
-                    let shadow = 1.0 - step as f32 / 60.0;
-                    let size = p.iter().fold(0.0f32, |most, part| most.max(part.abs()));
-                    let glow = sound.at(1.0 - size) * 0.45;
-                    return ((0.16 + 0.75 * lit + glow) * shadow, size * 0.6 + shift);
+        canvas.shade_many(tick.stride, |xs: [f32; MANY], y| {
+            const HIT: f32 = 0.004;
+            let mut rays = [[0.0; MANY]; 3];
+            let (mut far, mut end) = ([0.0; MANY], [0.0; MANY]);
+            for (i, x) in xs.into_iter().enumerate() {
+                let ray = back(normal([x * 0.55, y * 0.55, 1.0]));
+                for (all, part) in rays.iter_mut().zip(ray) {
+                    all[i] = part;
                 }
-                far += distance;
-                if far > closest + REACH {
+                let closest = -dot(eye, ray);
+                let miss = away * away - closest * closest;
+                // Rays that pass the ball around the cube need no work.
+                if miss <= REACH * REACH {
+                    far[i] = closest - (REACH * REACH - miss).sqrt();
+                    end[i] = closest + REACH;
+                }
+            }
+            let at = |far: &[f32; MANY]| -> Points<MANY> {
+                std::array::from_fn(|axis| {
+                    std::array::from_fn(|i| eye[axis] + rays[axis][i] * far[i])
+                })
+            };
+            let mut distance = [1.0; MANY];
+            let mut steps = [0.0f32; MANY];
+            for _ in 0..48 {
+                if (0..MANY).all(|i| far[i] >= end[i] || distance[i] < HIT) {
                     break;
                 }
+                let next = sponge(&at(&far));
+                for i in 0..MANY {
+                    let goes = far[i] < end[i] && distance[i] >= HIT;
+                    distance[i] = if goes { next[i] } else { distance[i] };
+                    let step = if goes && next[i] >= HIT { next[i] } else { 0.0 };
+                    far[i] += step;
+                    steps[i] += if step > 0.0 { 1.0 } else { 0.0 };
+                }
             }
-            (0.0, 0.0)
+            let places = at(&far);
+            std::array::from_fn(|i| {
+                if distance[i] >= HIT {
+                    return (0.0, 0.0);
+                }
+                let p: V3 = std::array::from_fn(|axis| places[axis][i]);
+                // The face that was hit shows in which direction it lies.
+                let beside: Points<FEW> = std::array::from_fn(|axis| {
+                    std::array::from_fn(|n| p[axis] + if n == axis { HIT } else { 0.0 })
+                });
+                let around = sponge(&beside);
+                let slope: V3 = std::array::from_fn(|axis| around[axis] - distance[i]);
+                let lit = dot(normal(slope), lamp).max(0.0);
+                let shadow = 1.0 - steps[i] / 60.0;
+                let size = p.iter().fold(0.0f32, |most, part| most.max(part.abs()));
+                let glow = sound.at(1.0 - size) * 0.45;
+                ((0.16 + 0.75 * lit + glow) * shadow, size * 0.6 + shift)
+            })
         });
     }
 }
@@ -218,19 +310,33 @@ mod tests {
 
     #[test]
     fn escape_knows_what_is_in_the_set() {
-        for (x, y) in [(0.0, 0.0), (-1.0, 0.0), (0.25, 0.0), (-0.12, 0.74)] {
-            assert_eq!(escape(0.0, 0.0, x, y, 500), None, "{x} {y}");
+        let ([x, y], zero) = (
+            ([[0.0, -1.0, 0.25, -0.12], [0.0, 0.0, 0.0, 0.74]]),
+            [0.0; 4],
+        );
+        assert_eq!(escape_exactly((zero, zero), (x, y), 500), [None; 4]);
+        for (x, y) in x.into_iter().zip(y).take(3) {
+            assert!(is_inside((x, y)), "{x} {y}");
         }
-        let near = escape(0.0, 0.0, 0.3, 0.0, 500).unwrap();
-        let far = escape(0.0, 0.0, 1.0, 1.0, 500).unwrap();
-        assert!(near > far);
+        for place in [(0.26, 0.0), (-0.75, 0.1), (-1.26, 0.0), (0.4, 0.4)] {
+            assert!(!is_inside(place), "{place:?}");
+        }
+        // Points that need long do not change what is said of the others.
+        let steps = |cx: f64, cy: f64| {
+            let all = ([0.0, cx, 0.31, 2.0], [0.0, cy, 0.0, 0.0]);
+            escape_exactly((zero, zero), all, 500)[1].unwrap()
+        };
+        assert!(steps(0.3, 0.0) > steps(1.0, 1.0));
+        let alone = escape_exactly(([0.0], [0.0]), ([0.3], [0.0]), 500)[0].unwrap();
+        assert!((steps(0.3, 0.0) - alone).abs() < 1e-6);
     }
 
     #[test]
     fn the_sponge_has_holes_through_its_middle() {
-        assert!(sponge([0.0, 0.0, 0.0]) > 0.0);
-        assert!(sponge([0.0, 0.0, -0.9]) > 0.0);
-        assert!(sponge([0.95, 0.95, 0.95]) < 0.0);
-        assert!(sponge([3.0, 0.0, 0.0]) >= 2.0);
+        let distance = |[x, y, z]: V3| sponge(&[[x], [y], [z]])[0];
+        assert!(distance([0.0, 0.0, 0.0]) > 0.0);
+        assert!(distance([0.0, 0.0, -0.9]) > 0.0);
+        assert!(distance([0.95, 0.95, 0.95]) < 0.0);
+        assert!(distance([3.0, 0.0, 0.0]) >= 2.0);
     }
 }

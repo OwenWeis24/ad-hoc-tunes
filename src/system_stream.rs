@@ -208,7 +208,9 @@ pub fn stream_system(
         if cast.is_none() && !controlled {
             return Ok(());
         }
-        next_poll = Instant::now() + target.timing.poll;
+        let starting = !held && cast.as_ref().is_some_and(Cast::is_starting);
+        let pause = target.timing.poll / if starting { 4 } else { 1 };
+        next_poll = Instant::now() + pause;
     }
 }
 

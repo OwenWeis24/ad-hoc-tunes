@@ -82,7 +82,7 @@ const HOME_KEYS: [(&str, &str); 13] = [
     ("w", "wallpaper: neon particles, full screen"),
     ("?", "this help"),
     ("q", "stop and quit"),
-    ("", "A Sonos takes over the sound of the whole computer."),
+    ("", "The whole computer plays through here, until you quit."),
 ];
 
 const KEYS: [(&str, &str); 20] = [
