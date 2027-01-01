@@ -46,7 +46,7 @@ const SILENT_TIME: Duration = Duration::from_millis(100);
 /// opens each one.
 const READ_AHEAD: usize = 500;
 
-/// PipeWire's usual rate.
+/// The usual rate of PipeWire and Windows.
 const DEVICE_RATE: u32 = 48_000;
 /// Room for what the computer plays while a picture is drawn.
 const DEVICE_ROOM: NonZeroUsize = NonZeroUsize::new(24_000).expect("non-zero");
@@ -237,6 +237,29 @@ struct Ui {
     last: Instant,
 }
 
+/// Waits for a key or a new size of the window.
+#[cfg(unix)]
+fn is_event_before(until: Instant) -> io::Result<bool> {
+    event::poll(until.saturating_duration_since(Instant::now()))
+}
+
+/// Waiting for the console of Windows ends only at the steps of its clock, 15.6 ms
+/// apart, which leaves 39 of 60 pictures per second. `sleep` is exact.
+#[cfg(windows)]
+fn is_event_before(until: Instant) -> io::Result<bool> {
+    const STEP: Duration = Duration::from_millis(5);
+    loop {
+        if event::poll(Duration::ZERO)? {
+            return Ok(true);
+        }
+        let left = until.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Ok(false);
+        }
+        thread::sleep(left.min(STEP));
+    }
+}
+
 /// Everything that this computer plays, from every program.
 struct Device {
     capture: Capture,
@@ -330,9 +353,9 @@ impl Ui {
             } else {
                 FRAME_TIME
             };
-            let mut wait = time.saturating_sub(started.elapsed());
-            while event::poll(wait)? {
-                wait = Duration::ZERO;
+            let mut until = started + time;
+            while is_event_before(until)? {
+                until = started;
                 if let Event::Key(key) = event::read()?
                     && key.kind != KeyEventKind::Release
                 {

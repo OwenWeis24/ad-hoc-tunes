@@ -93,6 +93,7 @@ mod tests {
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(path, "").unwrap();
         }
+        #[cfg(unix)]
         std::os::unix::fs::symlink(&root, root.join("Album/loop")).unwrap();
         let missing = root.join("missing.mp3");
         let (files, failures) = collect(&[root.join("Album/cover.jpg"), root.clone(), missing]);
@@ -101,6 +102,7 @@ mod tests {
         let relative: Vec<_> = files
             .iter()
             .map(|file| file.strip_prefix(&root).unwrap().to_str().unwrap())
+            .map(|file| file.replace('\\', "/"))
             .collect();
         assert_eq!(
             relative,

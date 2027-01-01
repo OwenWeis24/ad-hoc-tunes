@@ -68,8 +68,11 @@ impl From<io::Error> for Error {
     }
 }
 
-/// The socket of this session's sound service.
-pub fn service() -> Result<PathBuf, Error> {
+/// The socket of a sound service.
+pub type Service = PathBuf;
+
+/// That of this login session.
+pub fn service() -> Result<Service, Error> {
     pulseaudio::socket_path_from_env().ok_or(Error::NoService)
 }
 

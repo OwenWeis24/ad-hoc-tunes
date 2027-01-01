@@ -9,8 +9,17 @@ use std::time::Duration;
 use crate::visual::Settings;
 use crate::wallpaper;
 
+/// `%APPDATA%\ad-hoc-tunes\visualizer.conf`. `None` without that folder.
+#[cfg(windows)]
+pub fn path() -> Option<PathBuf> {
+    let base = std::env::var_os("APPDATA").map(PathBuf::from);
+    let base = base.filter(|path| path.is_absolute())?;
+    Some(base.join("ad-hoc-tunes").join("visualizer.conf"))
+}
+
 /// `$XDG_CONFIG_HOME/ad-hoc-tunes/visualizer.conf`, usually below `~/.config`.
 /// `None` without a home folder.
+#[cfg(not(windows))]
 pub fn path() -> Option<PathBuf> {
     let base = std::env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)
@@ -94,24 +103,71 @@ pub fn save(path: &Path, text: &str) -> io::Result<()> {
 }
 
 /// How far a speaker is behind this computer, for other processes of the user.
-pub struct SpeakerDelay(PathBuf);
+pub struct SpeakerDelay {
+    path: PathBuf,
+    /// Windows lets others see that a file is open, and so that we still run.
+    #[cfg(windows)]
+    open: std::sync::Mutex<Option<std::fs::File>>,
+}
+
+/// The folder for the user's running programs.
+fn running_folder() -> Option<PathBuf> {
+    if cfg!(windows) {
+        let base = std::env::var_os("LOCALAPPDATA").map(PathBuf::from)?;
+        Some(base.join("ad-hoc-tunes"))
+    } else {
+        std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from)
+    }
+}
 
 impl SpeakerDelay {
     /// `None` without a folder for the user's running programs.
     pub fn new() -> Option<Self> {
-        let folder = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from)?;
+        let folder = running_folder()?;
         folder.is_absolute().then(|| Self::within(&folder))
     }
 
     fn within(folder: &Path) -> Self {
-        Self(folder.join("ad-hoc-tunes-speaker-delay"))
+        Self {
+            path: folder.join("ad-hoc-tunes-speaker-delay"),
+            #[cfg(windows)]
+            open: std::sync::Mutex::default(),
+        }
     }
 
+    #[cfg(windows)]
+    fn lock(&self) -> std::sync::MutexGuard<'_, Option<std::fs::File>> {
+        self.open
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    #[cfg(windows)]
+    pub fn tell(&self, delay: Duration) -> io::Result<()> {
+        use std::io::{Seek, Write};
+
+        // Of one length, so that nothing of the last one is left.
+        let text = format!("{:10} {:10}\n", std::process::id(), delay.as_millis());
+        let mut open = self.lock();
+        let file = match open.as_mut() {
+            Some(file) => file,
+            None => {
+                if let Some(folder) = self.path.parent() {
+                    std::fs::create_dir_all(folder)?;
+                }
+                open.insert(std::fs::File::create(&self.path)?)
+            }
+        };
+        file.rewind()?;
+        file.write_all(text.as_bytes())
+    }
+
+    #[cfg(not(windows))]
     pub fn tell(&self, delay: Duration) -> io::Result<()> {
         let text = format!("{} {}\n", std::process::id(), delay.as_millis());
-        let new = self.0.with_extension(std::process::id().to_string());
+        let new = self.path.with_extension(std::process::id().to_string());
         std::fs::write(&new, text)?;
-        std::fs::rename(&new, &self.0)
+        std::fs::rename(&new, &self.path)
     }
 
     pub fn withdraw(&self) {
@@ -120,21 +176,39 @@ impl SpeakerDelay {
             .read()
             .is_some_and(|(process, _)| process == std::process::id())
         {
-            let _ = std::fs::remove_file(&self.0);
+            let _ = std::fs::remove_file(&self.path);
         }
+        #[cfg(windows)]
+        drop(self.lock().take());
     }
 
     /// `None` if nothing streams, also if a program ended without cleaning up.
     pub fn current(&self) -> Option<Duration> {
         let (process, delay) = self.read()?;
-        let alive = Path::new("/proc").join(process.to_string()).exists();
-        alive.then_some(delay)
+        self.is_alive(process).then_some(delay)
+    }
+
+    #[cfg(not(windows))]
+    fn is_alive(&self, process: u32) -> bool {
+        Path::new("/proc").join(process.to_string()).exists()
+    }
+
+    /// Nobody can have a file to themselves that another program holds open.
+    #[cfg(windows)]
+    fn is_alive(&self, _: u32) -> bool {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        let alone = std::fs::File::options()
+            .read(true)
+            .share_mode(0)
+            .open(&self.path);
+        alone.is_err_and(|error| error.kind() != ErrorKind::NotFound)
     }
 
     fn read(&self) -> Option<(u32, Duration)> {
-        let text = std::fs::read_to_string(&self.0).ok()?;
+        let text = std::fs::read_to_string(&self.path).ok()?;
         let (process, delay) = text.trim().split_once(' ')?;
-        let delay = Duration::from_millis(delay.parse().ok()?);
+        let delay = Duration::from_millis(delay.trim().parse().ok()?);
         Some((process.parse().ok()?, delay))
     }
 }
@@ -192,7 +266,7 @@ mod tests {
         }
         assert_eq!(delay.current(), None);
         // Of a process that cannot exist.
-        std::fs::write(&delay.0, "4294967295 900\n").unwrap();
+        std::fs::write(&delay.path, "4294967295 900\n").unwrap();
         assert_eq!(delay.current(), None);
         std::fs::remove_dir_all(folder).unwrap();
     }

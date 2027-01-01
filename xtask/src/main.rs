@@ -59,6 +59,16 @@ fn main() -> ExitCode {
             "arm64-typecheck",
             "check --locked --target aarch64-unknown-linux-gnu",
         ),
+        cargo(
+            root,
+            "x86-64-typecheck",
+            "check --locked --target x86_64-unknown-linux-gnu",
+        ),
+        cargo(
+            root,
+            "windows-typecheck",
+            "check --locked --target x86_64-pc-windows-msvc",
+        ),
         audit(root),
     ];
 

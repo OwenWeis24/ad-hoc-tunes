@@ -22,6 +22,8 @@ const SECOND: Duration = Duration::from_millis(300);
 /// How often a waiting search looks at its stop flag.
 const TICK: Duration = Duration::from_millis(100);
 const MAX_REPLY: usize = 2048;
+/// The error of Windows for a packet longer than that.
+const WSAEMSGSIZE: i32 = 10040;
 
 #[derive(Clone, Debug)]
 pub struct Search {
@@ -87,13 +89,20 @@ impl Search {
         stop: &AtomicBool,
         found: &Sender<SocketAddrV4>,
     ) -> io::Result<()> {
-        // Linux sends multicast out of the interface that owns the bound address.
         let socket = match UdpSocket::bind((attempt.interface, self.reply_port)) {
-            Err(error) if error.kind() == io::ErrorKind::AddrInUse => {
+            // Windows refuses ports that it keeps for its virtual machines.
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::AddrInUse | io::ErrorKind::PermissionDenied
+                ) =>
+            {
                 UdpSocket::bind((attempt.interface, 0))?
             }
             other => other?,
         };
+        // Linux does so by itself, for the interface that owns the bound address.
+        socket2::SockRef::from(&socket).set_multicast_if_v4(&attempt.interface)?;
         attempt.reply_port = socket.local_addr()?.port();
         socket.set_multicast_ttl_v4(2)?;
         socket.set_read_timeout(Some(TICK))?;
@@ -131,7 +140,13 @@ impl Search {
                         io::ErrorKind::WouldBlock
                             | io::ErrorKind::TimedOut
                             | io::ErrorKind::Interrupted
+                            // How Windows says that nobody listens where we sent to.
+                            | io::ErrorKind::ConnectionReset
                     ) => {}
+                // Windows reports a packet that is too long. Others cut it off.
+                Err(error) if cfg!(windows) && error.raw_os_error() == Some(WSAEMSGSIZE) => {
+                    attempt.ignored += 1;
+                }
                 Err(error) => return Err(error),
             }
         }

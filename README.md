@@ -2,7 +2,7 @@
 
 [![verify](https://github.com/OwenWeis24/ad-hoc-tunes/actions/workflows/ci.yml/badge.svg?branch=master)](https://github.com/OwenWeis24/ad-hoc-tunes/actions/workflows/ci.yml)
 
-ad-hoc-tunes is a terminal audio player for Linux. It plays local music files, routes system
+ad-hoc-tunes is a terminal audio player for Linux and Windows. It plays local music files, routes system
 audio to Sonos speakers over the local network, and renders audio-reactive visuals. It is a
 single Rust binary that requires no account, cloud service or background daemon.
 
@@ -18,9 +18,9 @@ Version 0.1.0 is in early development. Commands and options may change without n
 
 | Capability | Tested against | Confirmed on hardware |
 |---|---|---|
-| Local playback | PipeWire and PulseAudio | Not yet |
+| Local playback | PipeWire, PulseAudio, Windows 11 | Windows 11, measured |
 | File streaming to Sonos | Simulated speaker | Playback and pause |
-| System audio to Sonos, volume control | Simulated speaker | Not yet |
+| System audio to Sonos, volume control | Simulated speaker, from Linux and Windows | Not yet |
 | Terminal interface, visualizer, wallpaper | Automated rendering tests, terminal | Not applicable |
 
 [Verification](docs/VERIFICATION.md) records the evidence and outstanding checks.
@@ -29,10 +29,11 @@ Version 0.1.0 is in early development. Commands and options may change without n
 
 | Component | Requirement |
 |---|---|
-| Operating system | 64-bit Linux. CI covers Ubuntu 24.04 on x86_64 and ARM64 |
-| Audio | PipeWire with its PulseAudio service, or PulseAudio |
+| Operating system | 64-bit Linux, or Windows 11 on x86_64. CI covers Ubuntu 24.04 on x86_64 and ARM64, and Windows Server 2025 without sound |
+| Audio on Linux | PipeWire with its PulseAudio service, or PulseAudio |
+| Audio on Windows | Nothing to install |
 | Speakers (optional) | Sonos, reachable over IPv4 |
-| Build tools | Git, a C toolchain and [rustup](https://rustup.rs) |
+| Build tools | Git, [rustup](https://rustup.rs) and a C toolchain; on Windows the [Visual Studio C++ build tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/) |
 
 On Ubuntu or Raspberry Pi OS, with rustup installed:
 
@@ -43,8 +44,18 @@ cd ad-hoc-tunes
 cargo install --locked --path .
 ```
 
+On Windows, in PowerShell, with the build tools above installed:
+
+```powershell
+git clone https://github.com/OwenWeis24/ad-hoc-tunes
+cd ad-hoc-tunes
+cargo install --locked --path .
+```
+
+WSL is not needed. Every command below is the same on both systems.
+
 rustup installs the compiler version pinned in [`rust-toolchain.toml`](rust-toolchain.toml).
-To upgrade, run `git pull && cargo install --locked --path .`.
+To upgrade, run `git pull` and then `cargo install --locked --path .`.
 
 ## Usage
 
@@ -79,14 +90,22 @@ repeats.
 
 **Output selection**
 
-While the interface is open, every program plays into a virtual output named `ad-hoc-tunes`,
-which forwards the sound to the output selected here:
+While the interface is open, the sound of every program goes to the output selected here. On
+Linux, they play into a virtual output named `ad-hoc-tunes`, which forwards it. On Windows,
+they go on playing into the default output, which is muted while the sound belongs elsewhere:
 
-- **Local device:** adds a delay of about 40 ms. `+` `-` set the volume of this device.
+- **Local device:** adds a delay of about 40 ms, on Windows only if it is not the default
+  output. `+` `-` set the volume of this device.
 - **Sonos speaker:** receives all system audio as one continuous stream, and the computer is
   silent.
 
 The previous system output is restored on exit, including after a crash.
+
+**Differences on Windows**
+
+- The computer's volume has no effect on a Sonos speaker. Use `<` and `>`.
+- A program that was told to play on another output than the default one stays there. It is
+  also sent to the speaker, and heard twice if that output is the one selected here.
 
 Pause and seek are heard on a Sonos speaker after about two seconds, the length of the
 stream's delay.
@@ -155,7 +174,7 @@ These settings apply to both the visualizer and the wallpaper.
 
 - **Background:** `blend` mixes the glow into the terminal's color, `terminal` paints no
   background, and `black` paints black. Use `terminal` for transparent windows.
-- **Terminal support:** exact colors require `COLORTERM=truecolor`. The `dots` style requires a
+- **Terminal support:** on Linux, exact colors require `COLORTERM=truecolor`. The `dots` style requires a
   font with Braille characters.
 - **Photosensitivity:** some visuals pulse with the beat. Set *Beat* to 0 to disable this.
 
@@ -203,7 +222,7 @@ Exit codes: 0 for success, 1 for failure, 2 for invalid arguments.
 - **`stream-system`:** leaves the computer's own output audible and trails it by at least the
   buffer, 500 ms by default. If the audio is interrupted, increase it, for example
   `--buffer 2000`.
-- **Settings:** stored in `~/.config/ad-hoc-tunes/`. Command-line options apply to one session
+- **Settings:** stored in `~/.config/ad-hoc-tunes/`, on Windows in `%APPDATA%\ad-hoc-tunes\`. Command-line options apply to one session
   unless a setting is then changed in the interface, which saves all of them.
 
 ## Network and security
@@ -216,6 +235,13 @@ inbound traffic from them:
 | TCP | 5901, or the value of `--port` | Audio stream |
 | UDP | 5901 | Speaker search replies |
 
+On Windows, allow `ad-hoc-tunes.exe` for private networks when the firewall asks, and set the
+network to private. If it does not ask, run this in PowerShell as administrator:
+
+```powershell
+New-NetFirewallRule -DisplayName ad-hoc-tunes -Direction Inbound -Action Allow -Profile Private -Program "$env:USERPROFILE\.cargo\bin\ad-hoc-tunes.exe"
+```
+
 Audio and control traffic is unencrypted HTTP, so use the program only on a trusted network.
 The audio server runs only while streaming, on a randomly named path, and answers only the
 group's coordinating speaker. The program has no telemetry and stores no credentials.
@@ -225,6 +251,7 @@ group's coordinating speaker. The program has no telemetry and stores no credent
 | Symptom | Action |
 |---|---|
 | No PipeWire or PulseAudio service found | Run as the logged-in desktop user, without `sudo` |
+| This computer has no output | Plug one in, or enable one in the sound settings of Windows |
 | Search: requests sent, 0 replies | Use the speakers' network, check the firewall, or run `speakers <ip>` |
 | Search: local network not listed | Check the network connection and any VPN |
 | `cannot listen on ...:5901` | Stop the other program using the port, or add `--port 5902` |
@@ -239,8 +266,8 @@ cargo install --locked cargo-deny@0.22.3   # once, for the dependency audit
 cargo xtask verify --strict
 ```
 
-This runs the formatting, module boundary, lint, test, release build, ARM64 and dependency
-checks, and writes the results to `target/verify/report.json`.
+This runs the formatting, module boundary, lint, test, release build and dependency
+checks, type-checks the other systems, and writes the results to `target/verify/report.json`.
 
 - [Architecture](docs/ARCHITECTURE.md): modules, data flow and invariants
 - [Decisions](docs/DECISIONS.md): technical decisions and open questions

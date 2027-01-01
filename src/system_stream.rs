@@ -3,7 +3,6 @@
 use std::fmt;
 use std::net::SocketAddrV4;
 use std::num::NonZeroUsize;
-use std::path::Path;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::thread;
@@ -79,7 +78,7 @@ const SAME_DELAY: Duration = Duration::from_millis(60);
 
 /// Streams until told to quit. Once `input` is closed, a speaker that stops ends it.
 pub fn stream_system(
-    service: &Path,
+    service: &capture::Service,
     target: Target,
     input: &Receiver<Input>,
     mut notify: impl FnMut(Notice),

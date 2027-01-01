@@ -1,5 +1,7 @@
 //! Playing on this computer. Most tests simulate the sound service; the ignored
-//! one plays through a real PipeWire or PulseAudio.
+//! one plays through a real PipeWire or PulseAudio. For Windows see
+//! `tests/windows.rs`.
+#![cfg(unix)]
 
 use std::io::BufReader;
 use std::os::unix::net::{UnixListener, UnixStream};

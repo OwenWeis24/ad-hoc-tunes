@@ -68,17 +68,22 @@ const LAYERS: &[Layer] = &[
     },
     Layer {
         name: "capture",
-        may_use: &["capture", "pulse", "audio", "domain"],
+        may_use: &["capture", "pulse", "winaudio", "audio", "domain"],
         forbidden: &["std::net", "println!"],
     },
     Layer {
         name: "output",
-        may_use: &["output", "pulse", "audio", "domain"],
+        may_use: &["output", "pulse", "winaudio", "audio", "domain"],
         forbidden: &["std::net", "std::fs", "println!"],
     },
     Layer {
         name: "pulse",
         may_use: &["pulse", "audio"],
+        forbidden: &["std::net", "println!"],
+    },
+    Layer {
+        name: "winaudio",
+        may_use: &["winaudio", "audio", "domain"],
         forbidden: &["std::net", "println!"],
     },
     Layer {
@@ -117,7 +122,7 @@ const LAYERS: &[Layer] = &[
     },
     Layer {
         name: "detour",
-        may_use: &["detour", "pulse"],
+        may_use: &["detour", "pulse", "winaudio", "audio", "domain"],
         forbidden: &["std::net", "println!"],
     },
     Layer {

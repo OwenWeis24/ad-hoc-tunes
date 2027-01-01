@@ -1,7 +1,7 @@
 # Decisions
 
 Facts below were checked on 2026-12-27, those of decisions 13 to 15 on 2026-12-28 and of 16
-on 2026-12-29.
+on 2026-12-29, and of 20 on 2027-01-01.
 
 "The Director" is the owner of the project, who sets its requirements and tests it on real
 speakers.
@@ -225,6 +225,40 @@ converted to 48 kHz, the computer's volume applies, and every key is heard some 
 It has its own settings file, its own colours and finer characters than ASCII, and the mix never
 shows it. As a scene it would have needed an exception from most rules for scenes. It shares the
 sound analysis and the delay for speakers with the visualizer.
+
+## 20. Windows through WASAPI, with the same structure
+
+| Option | Why or why not |
+|---|---|
+| `wasapi` 0.29.0 | Chosen. Safe Rust around the system's own interface, MIT. Plays, and records what programs play |
+| `cpal` 0.18.2 | Records an output only as loud as it is set, see below, and would be a second way beside the one for Linux |
+| A virtual sound driver | What the null output is on Linux. Needs a signed driver and an installer |
+| WSL | Not native, and cannot record what Windows plays |
+
+`windows` 0.101.0, which `wasapi` uses anyway, is there for the volume and mute of an output.
+These are five short calls and the only unsafe code; the lint forbids it everywhere else.
+
+**Recording programs, not an output.** Windows can record an output, but measured with a tone of
+0.002 on one computer, a monitor was recorded as loud as it was set:
+
+| Recording of | Volume 100% | 50% | 10% | 0% | Muted |
+|---|---|---|---|---|---|
+| Monitor over HDMI, volume done in software | 0.002 | 0.0006 | 0.00004 | 0 | as unmuted |
+| All programs but one, playing on that monitor | 0.002 | 0.002 | 0.002 | 0.002 | 0.002 |
+
+So the detour can mute the output, which decision 17 had to rule out for Linux. The price:
+
+- Microsoft documents it from Windows build 20348, so Windows 10 is not supported. Nothing was
+  tried there.
+- It covers programs on every output, not only on the default one. One that plays directly on
+  the output to which the sound is passed on is heard twice.
+- The computer's volume does not reach a speaker, so the interface says to use the speaker's.
+
+The recording leaves out one process. When there is none to leave out, it is given a number
+that no process has, which Windows accepts.
+
+The two clocks of `hold-output` are not aligned: when more than 100 ms wait, the oldest are
+dropped.
 
 ## Open: native Spotify playback
 

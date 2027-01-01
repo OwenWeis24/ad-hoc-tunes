@@ -1,5 +1,7 @@
 //! The whole path from a sound service to a speaker. The first tests simulate
-//! both. The ignored ones record from a real PipeWire or PulseAudio.
+//! both. The ignored ones record from a real PipeWire or PulseAudio. For Windows see
+//! `tests/windows.rs`.
+#![cfg(unix)]
 
 mod mock;
 
@@ -187,7 +189,7 @@ struct Running {
     result: thread::JoinHandle<Result<(), Error>>,
 }
 
-fn run(path: &Path, speaker: &Mock) -> Running {
+fn run(path: &PathBuf, speaker: &Mock) -> Running {
     let (input, commands) = channel();
     let (sender, notices) = channel();
     let (delays, told) = channel();
@@ -361,7 +363,7 @@ fn follows_the_default_output_and_survives_a_restart_of_the_service() {
 
 #[test]
 fn ends_when_the_service_is_gone_or_something_else_plays() {
-    let gone = run(Path::new("/nonexistent"), &speaker(Behaviour::Music));
+    let gone = run(&"/nonexistent".into(), &speaker(Behaviour::Music));
     assert!(matches!(
         gone.result.join().unwrap(),
         Err(Error::Capture(_))

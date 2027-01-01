@@ -41,7 +41,7 @@ const LOCAL_POLL: Duration = Duration::from_millis(50);
 pub enum Place {
     /// An output of this computer, or whichever is its default.
     Computer {
-        service: PathBuf,
+        service: output::Service,
         sink: Option<String>,
     },
     Speaker {

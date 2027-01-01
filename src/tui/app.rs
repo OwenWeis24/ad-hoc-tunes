@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use super::{Setup, order};
-use crate::output::{Sink, Volume};
+use crate::output::{Service, Sink, Volume};
 use crate::player::{Input, Place, Plan};
 use crate::sonos::{Household, Speaker};
 use crate::visual::{BANDS, Knob, SCENES, SPECS, Show, Terminal};
@@ -44,23 +44,23 @@ pub struct Choice {
 }
 
 impl Choice {
-    pub fn computer(service: &Path) -> Self {
+    pub fn computer(service: &Service) -> Self {
         Self {
             name: "This computer".into(),
             detail: "your usual output".into(),
             place: Place::Computer {
-                service: service.to_owned(),
+                service: service.clone(),
                 sink: None,
             },
         }
     }
 
-    pub fn sink(service: &Path, sink: Sink) -> Self {
+    pub fn sink(service: &Service, sink: Sink) -> Self {
         Self {
             name: sink.description,
             detail: sink.name.clone(),
             place: Place::Computer {
-                service: service.to_owned(),
+                service: service.clone(),
                 sink: Some(sink.name),
             },
         }
@@ -372,7 +372,7 @@ impl App {
         }
     }
 
-    pub fn computer(&mut self, service: &Path, sinks: Vec<Sink>) {
+    pub fn computer(&mut self, service: &Service, sinks: Vec<Sink>) {
         self.found(Choice::computer(service));
         for sink in sinks {
             self.found(Choice::sink(service, sink));
@@ -1095,7 +1095,7 @@ pub mod tests {
             title: "Music".into(),
             open: true,
             folder: Vec::new(),
-            place: Some(Choice::computer(Path::new("/socket"))),
+            place: Some(Choice::computer(&Default::default())),
             port: 5901,
             volume: 100,
             shuffle: false,
@@ -1240,7 +1240,7 @@ pub mod tests {
         app.outputs.remove(0);
         app.back_to_computer();
         assert!(app.place().is_none());
-        app.computer(Path::new("/socket"), Vec::new());
+        app.computer(&Default::default(), Vec::new());
         assert_eq!(app.speaker(), None);
         assert_eq!(app.place().unwrap().name, "This computer");
     }
@@ -1359,7 +1359,7 @@ pub mod tests {
             title: "Music".into(),
             open: false,
             folder: vec!["Music".into()],
-            place: Some(Choice::computer(Path::new("/socket"))),
+            place: Some(Choice::computer(&Default::default())),
             port: 5901,
             volume: 100,
             shuffle: false,
@@ -1508,7 +1508,7 @@ pub mod tests {
             is_default: false,
         };
         for _ in 0..2 {
-            app.computer(Path::new("/socket"), vec![sink.clone()]);
+            app.computer(&Default::default(), vec![sink.clone()]);
         }
         assert_eq!(app.outputs.len(), 2);
         let Action::Choose(choice) = press(&mut app, "j\n") else {

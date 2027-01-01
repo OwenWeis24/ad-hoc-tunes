@@ -55,9 +55,15 @@ pub fn start(news: Sender<News>) -> Sender<Turn> {
                     }
                 }
             }
-            let computer = output::service()
-                .and_then(|service| output::change_volume(&service, sink.as_deref(), computer_by))
-                .map_err(|error| error.to_string());
+            let computer = if speaker.is_some() && !output::VOLUME_REACHES_SPEAKERS {
+                Err("the computer's does not count on a speaker here. Use < and >.".into())
+            } else {
+                output::service()
+                    .and_then(|service| {
+                        output::change_volume(&service, sink.as_deref(), computer_by)
+                    })
+                    .map_err(|error| error.to_string())
+            };
             let group = speaker.map(|speaker| {
                 match speaker_by {
                     0 => speaker.get(),

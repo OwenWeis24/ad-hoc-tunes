@@ -1,11 +1,9 @@
 //! Finds out which background the terminal has.
 
-use std::fs::File;
-use std::io::{self, Read, Write};
+use std::io;
 use std::time::{Duration, Instant};
 
 use crate::visual::Terminal;
-use rustix::event::{PollFd, PollFlags, Timespec, poll};
 
 /// Asks for the background colour, and then for something that every terminal
 /// answers, so that one without an answer to the first is noticed at once.
@@ -29,7 +27,12 @@ pub fn look() -> Terminal {
     }
 }
 
+#[cfg(unix)]
 fn ask() -> io::Result<String> {
+    use rustix::event::{PollFd, PollFlags, Timespec, poll};
+    use std::fs::File;
+    use std::io::{Read, Write};
+
     let mut terminal = File::options().read(true).write(true).open("/dev/tty")?;
     terminal.write_all(QUESTION)?;
     let until = Instant::now() + PATIENCE;
@@ -50,6 +53,32 @@ fn ask() -> io::Result<String> {
             break;
         }
         answer.extend_from_slice(&block[..count]);
+    }
+    Ok(String::from_utf8_lossy(&answer).into_owned())
+}
+
+/// The console of Windows passes the answer on as if it were typed.
+#[cfg(windows)]
+fn ask() -> io::Result<String> {
+    use crossterm_winapi::{Console, Handle, InputRecord};
+    use std::io::Write;
+
+    let typed = Console::from(Handle::current_in_handle()?);
+    let mut terminal = io::stdout();
+    terminal.write_all(QUESTION)?;
+    terminal.flush()?;
+    let until = Instant::now() + PATIENCE;
+    let mut answer = Vec::new();
+    while !is_complete(&answer) && Instant::now() < until {
+        for record in typed.read_console_input()? {
+            if let InputRecord::KeyEvent(key) = record
+                && key.key_down
+                && let Ok(byte @ 1..) = u8::try_from(key.u_char)
+            {
+                answer.push(byte);
+            }
+        }
+        std::thread::sleep(Duration::from_millis(5));
     }
     Ok(String::from_utf8_lossy(&answer).into_owned())
 }

@@ -34,9 +34,11 @@ thread_local! {
     static LIGHT: Cell<bool> = const { Cell::new(false) };
 }
 
-/// Whether the terminal shows exact colours.
-static EXACT: LazyLock<bool> =
-    LazyLock::new(|| std::env::var("COLORTERM").is_ok_and(|v| v == "truecolor" || v == "24bit"));
+/// Whether the terminal shows exact colours. Every console of Windows 10 and 11 does,
+/// without saying so.
+static EXACT: LazyLock<bool> = LazyLock::new(|| {
+    cfg!(windows) || std::env::var("COLORTERM").is_ok_and(|v| v == "truecolor" || v == "24bit")
+});
 
 fn theme() -> Theme {
     let light = LIGHT.get();

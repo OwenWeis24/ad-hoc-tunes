@@ -12,6 +12,8 @@ const MAX_REQUEST: usize = 8 * 1024;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(2);
 /// How often a blocked write looks at the stop flag.
 const TICK: Duration = Duration::from_millis(100);
+/// How often a full socket is tried again on Windows.
+const RETRY: Duration = Duration::from_millis(5);
 
 /// The send buffer for live audio. The kernel would otherwise let it grow to
 /// megabytes, and after a network fault all of that would play late. The kernel
@@ -163,11 +165,17 @@ fn accept(listener: &TcpListener, shared: &Shared) {
 
 fn serve(socket: &TcpStream, shared: &Shared) -> io::Result<()> {
     socket.set_read_timeout(Some(REQUEST_TIMEOUT))?;
-    socket.set_write_timeout(Some(TICK))?;
     if shared.kind == Kind::Live {
         socket2::SockRef::from(socket).set_send_buffer_size(LIVE_SEND_BUFFER)?;
     }
     let request = read_request(socket)?;
+    // A write that times out on Windows may have sent some of its bytes without
+    // saying so, and the stream would be wrong from there on.
+    if cfg!(windows) {
+        socket.set_nonblocking(true)?;
+    } else {
+        socket.set_write_timeout(Some(TICK))?;
+    }
     let mut words = request.split(' ');
     let (method, path) = (words.next(), words.next());
     let mut out = Out { socket, shared };
@@ -250,7 +258,10 @@ fn requested_range(request: &str, length: u64) -> Option<Option<Range<u64>>> {
 /// Waits for the receiver to close. The kernel resets the connection if it does
 /// so with audio unread, which the byte count alone cannot show.
 fn hung_up_early(mut socket: &TcpStream, shared: &Shared) -> bool {
-    if socket.shutdown(Shutdown::Write).is_err() || socket.set_read_timeout(Some(TICK)).is_err() {
+    let waiting = socket
+        .set_nonblocking(false)
+        .and_then(|()| socket.set_read_timeout(Some(TICK)));
+    if socket.shutdown(Shutdown::Write).is_err() || waiting.is_err() {
         return true;
     }
     let mut ignored = [0; 256];
@@ -302,7 +313,12 @@ impl Write for Out<'_> {
                     if matches!(
                         error.kind(),
                         io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
-                    ) => {}
+                    ) =>
+                {
+                    if cfg!(windows) {
+                        thread::sleep(RETRY);
+                    }
+                }
                 result => return result,
             }
         }

@@ -11,6 +11,7 @@
 | Terminal interface with spectrum | implemented, verified by drawing into memory and by hand in a terminal (tmux) |
 | Visualizer: 17 scenes, music or system audio | implemented, verified by drawing into memory and by hand with sound from another program through real PulseAudio and PipeWire services |
 | Wallpaper: 6 looks and random ones, a mix, 51 settings | implemented, verified by drawing into memory, as pictures, and by hand in a terminal with sound from another program |
+| Windows 11: everything above and system sound | implemented, verified on one computer with real outputs, and with a simulated speaker; see below |
 | Files streamed to a Sonos group; pause, resume, skip, seek | implemented, verified against a simulated speaker; playing and a pause of several minutes worked on a real Sonos |
 | System sound to a Sonos group | implemented, verified from real PipeWire and PulseAudio into the ring, and from a simulated service to a simulated speaker; not tried on a real Sonos |
 | Sonos search, listing by typed IP, choice by name or IP | implemented, verified against a simulated speaker |
@@ -20,6 +21,35 @@
 | Generic UPnP renderers, gapless `play --on <speaker>` | not implemented |
 | Spotify | not implemented; native playback may be blocked, see DECISIONS.md |
 | Artwork, playlists | not implemented |
+
+## Evidence for Windows, 2027-01-01
+
+Windows 11 Pro 10.0.26300, x86_64, Rust 1.100.1, PowerShell 5.1. Outputs: Realtek speakers (the
+default) and a monitor over HDMI. **No sound was played on a real Sonos, and nobody listened:**
+the outputs were recorded.
+
+```powershell
+cargo xtask verify --strict
+cargo test --test windows -- --ignored --nocapture --test-threads 1   # mutes outputs for moments
+```
+
+| Check | Result |
+|---|---|
+| `cargo xtask verify --strict` on Windows, 9 checks | PASS |
+| `cargo clippy` and `cargo test` of the same tree on Ubuntu 24.04 in WSL, with simulated sound services | PASS |
+| A file of 5 s with a pause of 0.7 s, on the default and on a named output | 6.4 s and 5.9 s; sound began after 0.63 s and 0.14 s |
+| Recording while the output is unmuted, muted, unmuted | PASS, 48,000 samples per second each time |
+| Volume up and down; turning it up ends a mute | PASS |
+| System sound to a simulated speaker | 138,176 samples, no gap |
+| Detour: silent, default output, unplugged output, second output | PASS; the sound arrives on the second output |
+| Detour: a mute of the user stays, ours ends with the program, and at the next start after a kill | PASS |
+| From PowerShell: `--help`, `--version`, `outputs`, `test-tone`, `play`, `visualize --list`, wrong arguments | PASS, with the documented exit codes |
+| `speakers` on a home network | found the Sonos speakers on it |
+| `stream-system` to an address without a speaker | a clear error, exit code 1 |
+| Interface, visualizer with the sound of another program, wallpaper, in a PowerShell tab | PASS; no process left after Ctrl-C and after closing the tab |
+| Waiting between pictures, where 60 and 30.3 per second are wanted | 58.2 and 29.8; with the console's own wait 39.3 and 24.4 |
+| Load of `knot` in dots, `quality` | 13% of one core |
+| Load of the silent main page | 4% of one core, before the change of the wait |
 
 ## Evidence for the visualizer and the main page, 2026-12-29
 
@@ -216,6 +246,11 @@ rustc 1.100.1.
 | Local output by ear: real sound hardware, its delay, gaps, Bluetooth | the test machine has none |
 | Interface: other terminals, very large collections, Raspberry Pi 4 | not tried yet |
 | Real Sonos chosen or changed from the interface | no speaker available for now |
+| Windows: real Sonos with files or system sound, and the firewall for it | needs a speaker to play |
+| Windows: by ear, Bluetooth, an output unplugged while in use, long runs | not tried |
+| Windows 10, Windows on ARM | no such computer; Windows 10 is not supported |
+| Windows in CI | the runner is set up, but has not run yet. It has no sound, so the tests in `tests/windows.rs` stay manual |
+| PipeWire and PulseAudio after the split for Windows | only simulated services here; CI runs the real ones |
 | Microphone, Spotify account | no hardware or account, and no code yet |
 | Latency, CPU and memory targets | only the recording cost above is measured; the rest needs real hardware |
 

@@ -100,7 +100,7 @@ const CONTROLS: &str = "  p        pause or resume
 const LIVE_CONTROLS: &str = "  p      pause or resume
   Enter  show the state
   q      stop and quit";
-/// PipeWire's usual rate, and one that Sonos accepts.
+/// The usual rate of PipeWire and Windows, and one that Sonos accepts.
 const LIVE_RATE: u32 = 48_000;
 
 const TONE_HZ: f64 = 440.0;
@@ -688,7 +688,13 @@ fn show_live(notice: &system_stream::Notice) {
 fn list_outputs() -> Outcome {
     for sink in output::sinks(&output::service()?)? {
         let mark = if sink.is_default { "*" } else { " " };
-        println!("{mark} {}  ({})", sink.name, sink.description);
+        // The names that Windows uses are only good for telling twins apart.
+        let (first, second) = if cfg!(windows) {
+            (sink.description, sink.name)
+        } else {
+            (sink.name, sink.description)
+        };
+        println!("{mark} {first}  ({second})");
     }
     Ok(())
 }

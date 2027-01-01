@@ -9,6 +9,7 @@ pub mod domain;
 pub mod media;
 pub mod output;
 pub mod player;
+#[cfg(unix)]
 pub mod pulse;
 pub mod sonos;
 pub mod stream;
@@ -18,3 +19,5 @@ pub mod tone_stream;
 pub mod tui;
 pub mod visual;
 pub mod wallpaper;
+#[cfg(windows)]
+pub mod winaudio;
