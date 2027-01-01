@@ -53,6 +53,11 @@ waited for the answer and did not react to SIGTERM meanwhile. The cause is in DE
 
 Defect found by these checks and fixed: the delay file never counted on macOS, which has no `/proc`.
 
+CI of revision `c0a2903`, [run 53208936698](https://github.com/OwenWeis24/ad-hoc-tunes/actions/runs/53208936698):
+PASS on Linux, with its real sound services, and on Windows. FAIL on macOS 26 in one of the tests
+in `tests/player.rs`, which expected the simulated speaker to reach second 2 within half a second. That machine
+was slower. The test now waits until the player reports second 2; its checks are the same.
+
 ## Evidence for Windows, 2027-01-01
 
 Windows 11 Pro 10.0.26300, x86_64, Rust 1.100.1, PowerShell 5.1. Outputs: Realtek speakers (the

@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use ad_hoc_tunes::cast::{Failure, Timing};
 use ad_hoc_tunes::domain::Udn;
@@ -233,7 +233,18 @@ fn a_speaker_that_cannot_pause_is_stopped_and_started_again_in_place() {
     let (file, bytes) = folder.long("long.wav");
     let session = Session::start(&mock, vec![file]);
     session.expect(&["track 1 long.wav", "playing 0"]);
-    thread::sleep(Duration::from_millis(500));
+    // A busy machine makes the fast speaker slower.
+    let until = Instant::now() + Duration::from_secs(8);
+    loop {
+        session.send(Input::Status);
+        let status = session.next();
+        let position = status.strip_prefix("status ").unwrap();
+        if !position.starts_with(['0', '1']) {
+            break;
+        }
+        assert!(Instant::now() < until, "{status}");
+        thread::sleep(Duration::from_millis(20));
+    }
     session.send(Input::PauseOrResume);
     let paused = session.next();
     let position: usize = paused.strip_prefix("paused ").unwrap().parse().unwrap();
