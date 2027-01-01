@@ -69,6 +69,11 @@ fn main() -> ExitCode {
             "windows-typecheck",
             "check --locked --target x86_64-pc-windows-msvc",
         ),
+        cargo(
+            root,
+            "macos-typecheck",
+            "check --locked --target aarch64-apple-darwin",
+        ),
         audit(root),
     ];
 

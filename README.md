@@ -2,7 +2,7 @@
 
 [![verify](https://github.com/OwenWeis24/ad-hoc-tunes/actions/workflows/ci.yml/badge.svg?branch=master)](https://github.com/OwenWeis24/ad-hoc-tunes/actions/workflows/ci.yml)
 
-ad-hoc-tunes is a terminal audio player for Linux and Windows. It plays local music files, routes system
+ad-hoc-tunes is a terminal audio player for Linux, Windows and macOS. It plays local music files, routes system
 audio to Sonos speakers over the local network, and renders audio-reactive visuals. It is a
 single Rust binary that requires no account, cloud service or background daemon.
 
@@ -18,9 +18,9 @@ Version 0.1.0 is in early development. Commands and options may change without n
 
 | Capability | Tested against | Confirmed on hardware |
 |---|---|---|
-| Local playback | PipeWire, PulseAudio, Windows 11 | Windows 11, measured |
+| Local playback | PipeWire, PulseAudio, Windows 11, macOS 26 | Windows 11 and a MacBook Air, measured |
 | File streaming to Sonos | Simulated speaker | Playback and pause |
-| System audio to Sonos, volume control | Simulated speaker, from Linux and Windows | Not yet |
+| System audio to Sonos, volume control | Simulated speaker, from Linux, Windows and macOS | Not yet |
 | Terminal interface, visualizer, wallpaper | Automated rendering tests, terminal | Not applicable |
 
 [Verification](docs/VERIFICATION.md) records the evidence and outstanding checks.
@@ -29,11 +29,11 @@ Version 0.1.0 is in early development. Commands and options may change without n
 
 | Component | Requirement |
 |---|---|
-| Operating system | 64-bit Linux, or Windows 11 on x86_64. CI covers Ubuntu 24.04 on x86_64 and ARM64, and Windows Server 2025 without sound |
+| Operating system | 64-bit Linux, Windows 11 on x86_64, or macOS 14.2 or later on Apple silicon (tested on macOS 26 only). CI covers Ubuntu 24.04 on x86_64 and ARM64, and Windows Server 2025 and macOS 26 without sound |
 | Audio on Linux | PipeWire with its PulseAudio service, or PulseAudio |
-| Audio on Windows | Nothing to install |
+| Audio on Windows and macOS | Nothing to install. macOS asks for a [permission](#permission-on-macos) |
 | Speakers (optional) | Sonos, reachable over IPv4 |
-| Build tools | Git, [rustup](https://rustup.rs) and a C toolchain; on Windows the [Visual Studio C++ build tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/) |
+| Build tools | Git, [rustup](https://rustup.rs) and a C toolchain; on Windows the [Visual Studio C++ build tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/), on macOS the Command Line Tools |
 
 On Ubuntu or Raspberry Pi OS, with rustup installed:
 
@@ -52,7 +52,32 @@ cd ad-hoc-tunes
 cargo install --locked --path .
 ```
 
-WSL is not needed. Every command below is the same on both systems.
+WSL is not needed.
+
+On macOS, with rustup installed:
+
+```sh
+xcode-select --install   # once, if Git or the compiler is missing
+git clone https://github.com/OwenWeis24/ad-hoc-tunes
+cd ad-hoc-tunes
+cargo install --locked --path .
+```
+
+Every command below is the same on all systems.
+
+### Permission on macOS
+
+Showing system audio or sending it to a speaker needs the permission to record it. Playing files
+does not. macOS gives the permission to the terminal app, not to `ad-hoc-tunes`, and some
+terminals, Apple's Terminal among them, cannot ask for it. Then allow it by hand:
+
+1. Open System Settings > Privacy & Security > Screen & System Audio Recording.
+2. Under *System Audio Recording Only*, add the terminal app with `+`.
+3. Quit the terminal app and open it again.
+
+Every program in that terminal may then record system audio. `ad-hoc-tunes` does not use the
+microphone, but macOS may ask for it when the sound goes to an output that also has an input,
+such as a headset. Refuse it if you like. Until the question is answered, the change of output waits.
 
 rustup installs the compiler version pinned in [`rust-toolchain.toml`](rust-toolchain.toml).
 To upgrade, run `git pull` and then `cargo install --locked --path .`.
@@ -92,20 +117,21 @@ repeats.
 
 While the interface is open, the sound of every program goes to the output selected here. On
 Linux, they play into a virtual output named `ad-hoc-tunes`, which forwards it. On Windows,
-they go on playing into the default output, which is muted while the sound belongs elsewhere:
+they go on playing into the default output, which is muted while the sound belongs elsewhere. On
+macOS, every program is muted instead, on all outputs:
 
-- **Local device:** adds a delay of about 40 ms, on Windows only if it is not the default
-  output. `+` `-` set the volume of this device.
+- **Local device:** adds a delay of about 40 ms, on Windows and macOS only if it is not the
+  default output. `+` `-` set the volume of this device.
 - **Sonos speaker:** receives all system audio as one continuous stream, and the computer is
   silent.
 
 The previous system output is restored on exit, including after a crash.
 
-**Differences on Windows**
+**Differences on Windows and macOS**
 
 - The computer's volume has no effect on a Sonos speaker. Use `<` and `>`.
-- A program that was told to play on another output than the default one stays there. It is
-  also sent to the speaker, and heard twice if that output is the one selected here.
+- On Windows, a program that was told to play on another output than the default one stays
+  there. It is also sent to the speaker, and heard twice if that output is the one selected here.
 
 Pause and seek are heard on a Sonos speaker after about two seconds, the length of the
 stream's delay.
@@ -174,7 +200,7 @@ These settings apply to both the visualizer and the wallpaper.
 
 - **Background:** `blend` mixes the glow into the terminal's color, `terminal` paints no
   background, and `black` paints black. Use `terminal` for transparent windows.
-- **Terminal support:** on Linux, exact colors require `COLORTERM=truecolor`. The `dots` style requires a
+- **Terminal support:** on Linux and macOS, exact colors require `COLORTERM=truecolor`. The `dots` style requires a
   font with Braille characters.
 - **Photosensitivity:** some visuals pulse with the beat. Set *Beat* to 0 to disable this.
 
@@ -242,6 +268,9 @@ network to private. If it does not ask, run this in PowerShell as administrator:
 New-NetFirewallRule -DisplayName ad-hoc-tunes -Direction Inbound -Action Allow -Profile Private -Program "$env:USERPROFILE\.cargo\bin\ad-hoc-tunes.exe"
 ```
 
+On macOS, allow incoming connections if the firewall asks, and allow the terminal app under
+System Settings > Privacy & Security > Local Network.
+
 Audio and control traffic is unencrypted HTTP, so use the program only on a trusted network.
 The audio server runs only while streaming, on a randomly named path, and answers only the
 group's coordinating speaker. The program has no telemetry and stores no credentials.
@@ -251,7 +280,8 @@ group's coordinating speaker. The program has no telemetry and stores no credent
 | Symptom | Action |
 |---|---|
 | No PipeWire or PulseAudio service found | Run as the logged-in desktop user, without `sudo` |
-| This computer has no output | Plug one in, or enable one in the sound settings of Windows |
+| This computer has no output | Plug one in, or enable one in the sound settings of the system |
+| `allow this terminal app in System Settings` | See [Permission on macOS](#permission-on-macos) |
 | Search: requests sent, 0 replies | Use the speakers' network, check the firewall, or run `speakers <ip>` |
 | Search: local network not listed | Check the network connection and any VPN |
 | `cannot listen on ...:5901` | Stop the other program using the port, or add `--port 5902` |

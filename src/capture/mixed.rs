@@ -1,4 +1,4 @@
-//! Records through WASAPI, which can record what the programs play ("loopback").
+//! Records what all programs play, mixed by Windows or macOS for that ("loopback").
 
 use std::thread;
 use std::time::{Duration, Instant};
@@ -6,9 +6,13 @@ use std::time::{Duration, Instant};
 use super::{Shared, lock};
 use crate::audio::FrameWriter;
 use crate::domain::SampleRate;
-use crate::winaudio::{Endpoint, Loopback, Passer};
+#[cfg(target_os = "macos")]
+use crate::macaudio as sound;
+#[cfg(windows)]
+use crate::winaudio as sound;
+use sound::{Endpoint, Loopback, Passer};
 
-pub use crate::winaudio::{Error, Service, service};
+pub use sound::{Error, Service, service};
 
 /// How often recorded sound is fetched, and how often to look for changes.
 const TICK: Duration = Duration::from_millis(10);

@@ -1,4 +1,5 @@
-//! Plays through WASAPI, which is asked regularly whether it has room for more.
+//! Plays through Windows or macOS, which are asked regularly whether there is room for
+//! more.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -7,9 +8,13 @@ use std::thread::{self, JoinHandle, Thread};
 use std::time::{Duration, Instant};
 
 use super::{BUFFER, Mix, Shared, Sink, Volume, lock};
-use crate::winaudio::{Endpoint, Playback};
+#[cfg(target_os = "macos")]
+use crate::macaudio as sound;
+#[cfg(windows)]
+use crate::winaudio as sound;
+use sound::{Endpoint, Playback};
 
-pub use crate::winaudio::{Error, Service, service};
+pub use sound::{Error, Service, service};
 
 /// Programs are recorded before the volume of the output.
 pub const VOLUME_REACHES_SPEAKERS: bool = false;

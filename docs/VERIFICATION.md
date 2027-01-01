@@ -12,6 +12,7 @@
 | Visualizer: 17 scenes, music or system audio | implemented, verified by drawing into memory and by hand with sound from another program through real PulseAudio and PipeWire services |
 | Wallpaper: 6 looks and random ones, a mix, 51 settings | implemented, verified by drawing into memory, as pictures, and by hand in a terminal with sound from another program |
 | Windows 11: everything above and system sound | implemented, verified on one computer with real outputs, and with a simulated speaker; see below |
+| macOS: everything above and system sound | implemented, verified on one computer with real outputs, and with a simulated speaker; see below |
 | Files streamed to a Sonos group; pause, resume, skip, seek | implemented, verified against a simulated speaker; playing and a pause of several minutes worked on a real Sonos |
 | System sound to a Sonos group | implemented, verified from real PipeWire and PulseAudio into the ring, and from a simulated service to a simulated speaker; not tried on a real Sonos |
 | Sonos search, listing by typed IP, choice by name or IP | implemented, verified against a simulated speaker |
@@ -21,6 +22,36 @@
 | Generic UPnP renderers, gapless `play --on <speaker>` | not implemented |
 | Spotify | not implemented; native playback may be blocked, see DECISIONS.md |
 | Artwork, playlists | not implemented |
+
+## Evidence for macOS, 2027-01-01
+
+MacBook Air, Apple silicon, macOS 26.6.2, Rust 1.100.1. Output: the built-in speakers, and a second
+one made by the tests that plays on them. **No real Sonos was used and nobody listened:** the
+outputs were recorded. The sound tests ran in a terminal with the permission to record.
+
+```sh
+cargo xtask verify --strict
+cargo test --test macos -- --ignored --nocapture --test-threads 1   # changes volume and output for moments
+```
+
+| Check | Result |
+|---|---|
+| `cargo xtask verify --strict` on macOS, 10 checks | PASS; the type checks for Linux and Windows compile only |
+| A file of 5 s with a pause of 0.7 s, on the default and on a named output | 5.89 s and 5.85 s; playing after 0.07 s and 0.06 s |
+| Recording a tone of 0.0061 at volume 30%, muted at 0, and at 44.1 kHz | 0.0061 each time, right pitch, nothing dropped |
+| Volume up and down; turning it up ends a mute | PASS |
+| Default output changed while playing and recording | PASS, both follow |
+| System sound to a simulated speaker | 137,980 samples, no gap |
+| Detour: silent, default output, unplugged output, second output, end, SIGKILL | PASS; passed on at the same level, recorded once, nothing left behind |
+| `--version`, `outputs`, `test-tone`, `play` with its keys, `visualize --list`, wrong arguments | PASS, with the documented exit codes |
+| Interface with the sound of another program, visualizer, wallpaper, in a simulated terminal | PASS; no process left after `q`, Ctrl-C, SIGKILL and a closed terminal |
+| Without the permission | says what to allow; nothing is muted |
+| Load at 160x50, `balanced`: silent main page, main page, `donut`, wallpaper, `knot` in dots | 3, 6, 14, 10, 14% of one core |
+
+A virtual output with an input, installed by another program, made macOS ask for the microphone. `hold-output`
+waited for the answer and did not react to SIGTERM meanwhile. The cause is in DECISIONS.md, 21.
+
+Defect found by these checks and fixed: the delay file never counted on macOS, which has no `/proc`.
 
 ## Evidence for Windows, 2027-01-01
 
@@ -50,6 +81,11 @@ cargo test --test windows -- --ignored --nocapture --test-threads 1   # mutes ou
 | Waiting between pictures, where 60 and 30.3 per second are wanted | 58.2 and 29.8; with the console's own wait 39.3 and 24.4 |
 | Load of `knot` in dots, `quality` | 13% of one core |
 | Load of the silent main page | 4% of one core, before the change of the wait |
+
+CI afterwards, revision `55f7a6e`,
+[run 53205216791](https://github.com/OwenWeis24/ad-hoc-tunes/actions/runs/53205216791): PASS on
+Windows Server 2025 without sound, and on Ubuntu 24.04 on x86_64 and ARM64. The real PipeWire and
+PulseAudio tests also pass there, so the split for Windows changed nothing on Linux.
 
 ## Evidence for the visualizer and the main page, 2026-12-29
 
@@ -249,8 +285,12 @@ rustc 1.100.1.
 | Windows: real Sonos with files or system sound, and the firewall for it | needs a speaker to play |
 | Windows: by ear, Bluetooth, an output unplugged while in use, long runs | not tried |
 | Windows 10, Windows on ARM | no such computer; Windows 10 is not supported |
-| Windows in CI | the runner is set up, but has not run yet. It has no sound, so the tests in `tests/windows.rs` stay manual |
-| PipeWire and PulseAudio after the split for Windows | only simulated services here; CI runs the real ones |
+| Sound on Windows and macOS in CI | the runners have none, so `tests/windows.rs` and `tests/macos.rs` stay manual |
+| macOS: real Sonos with files or system sound, the firewall and the local network permission | only the Director uses real speakers |
+| macOS: by ear, and above all whether the normal output is silent during a mute | no recording shows it |
+| macOS: Bluetooth, headsets, an output unplugged while in use, long runs | not tried |
+| macOS: adding Apple's Terminal to the permission by hand | not tried; the steps come from how macOS decides |
+| macOS 14 and 15, and Intel Macs | no such computer |
 | Microphone, Spotify account | no hardware or account, and no code yet |
 | Latency, CPU and memory targets | only the recording cost above is measured; the rest needs real hardware |
 

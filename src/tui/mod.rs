@@ -46,7 +46,7 @@ const SILENT_TIME: Duration = Duration::from_millis(100);
 /// opens each one.
 const READ_AHEAD: usize = 500;
 
-/// The usual rate of PipeWire and Windows.
+/// The usual rate of PipeWire, Windows and macOS.
 const DEVICE_RATE: u32 = 48_000;
 /// Room for what the computer plays while a picture is drawn.
 const DEVICE_ROOM: NonZeroUsize = NonZeroUsize::new(24_000).expect("non-zero");

@@ -1,7 +1,7 @@
 //! The whole path from a sound service to a speaker. The first tests simulate
-//! both. The ignored ones record from a real PipeWire or PulseAudio. For Windows see
-//! `tests/windows.rs`.
-#![cfg(unix)]
+//! both. The ignored ones record from a real PipeWire or PulseAudio. For Windows and
+//! macOS see `tests/windows.rs` and `tests/macos.rs`.
+#![cfg(all(unix, not(target_os = "macos")))]
 
 mod mock;
 

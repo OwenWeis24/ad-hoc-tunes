@@ -6,10 +6,12 @@ pub mod control;
 pub mod detour;
 pub mod discovery;
 pub mod domain;
+#[cfg(target_os = "macos")]
+pub mod macaudio;
 pub mod media;
 pub mod output;
 pub mod player;
-#[cfg(unix)]
+#[cfg(all(unix, not(target_os = "macos")))]
 pub mod pulse;
 pub mod sonos;
 pub mod stream;

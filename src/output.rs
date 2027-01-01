@@ -1,14 +1,14 @@
-//! Plays on this computer. What is the same on every system is here; `pulse` and
-//! `windows` hold what talks to the system's sound service.
+//! Plays on this computer. What is the same on every system is here; `pulse` holds
+//! what talks to the sound service of Linux, and `polled` to those of Windows and macOS.
 //!
 //! One thread fills the service's short buffer by asking the feed for more. The
 //! buffer lasts long enough for the feed to read from a disk.
 
-#[cfg(unix)]
+#[cfg(all(unix, not(target_os = "macos")))]
 #[path = "output/pulse.rs"]
 mod system;
-#[cfg(windows)]
-#[path = "output/windows.rs"]
+#[cfg(any(windows, target_os = "macos"))]
+#[path = "output/polled.rs"]
 mod system;
 
 use std::collections::VecDeque;

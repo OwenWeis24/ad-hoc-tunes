@@ -1,13 +1,21 @@
 //! Where the sound of every program goes while the interface is open: to an output
 //! of this computer, or only into the recording that is sent to a speaker. How that
-//! is done is in `pulse` and `windows`.
+//! is done is in `pulse`, `windows` and `macos`.
 //!
 //! A process of its own holds the change. It puts everything back as soon as this
 //! program is gone, for whatever reason: a closed terminal or a crash must not leave
 //! the computer silent. If that process is killed as well, the next start puts
 //! things right.
 
+#[cfg(any(windows, target_os = "macos"))]
+mod passing;
 #[cfg(unix)]
+mod unix;
+
+#[cfg(target_os = "macos")]
+#[path = "detour/macos.rs"]
+mod system;
+#[cfg(all(unix, not(target_os = "macos")))]
 #[path = "detour/pulse.rs"]
 mod system;
 #[cfg(windows)]
@@ -16,7 +24,7 @@ mod system;
 
 use std::fmt;
 use std::fs::{File, TryLockError};
-use std::io::{self, BufRead, BufReader, Read, Seek, Write};
+use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::Path;
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::mpsc::{RecvTimeoutError, channel};
@@ -193,6 +201,10 @@ pub fn recover() -> Result<bool, Error> {
 /// The right to change where the sound goes, and a note of how to undo it. The system
 /// takes the right back from a process that dies, so a change that nobody has a claim
 /// to was left behind.
+#[cfg_attr(
+    target_os = "macos",
+    expect(dead_code, reason = "there is nothing to note, only to lock")
+)]
 struct Claim(File);
 
 impl Claim {
@@ -222,18 +234,21 @@ impl Claim {
             thread::sleep(Duration::from_millis(50));
         }
     }
+}
 
+#[cfg(not(target_os = "macos"))]
+impl Claim {
     /// What whoever had the claim last has noted. Empty if everything was undone.
     fn noted(&mut self) -> io::Result<Vec<u8>> {
         let mut note = Vec::new();
-        self.0.rewind()?;
+        io::Seek::rewind(&mut self.0)?;
         self.0.read_to_end(&mut note)?;
         Ok(note)
     }
 
     fn note(&mut self, note: &[u8]) -> io::Result<()> {
         self.0.set_len(0)?;
-        self.0.rewind()?;
+        io::Seek::rewind(&mut self.0)?;
         self.0.write_all(note)
     }
 }

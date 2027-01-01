@@ -115,6 +115,9 @@ fn running_folder() -> Option<PathBuf> {
     if cfg!(windows) {
         let base = std::env::var_os("LOCALAPPDATA").map(PathBuf::from)?;
         Some(base.join("ad-hoc-tunes"))
+    } else if cfg!(target_os = "macos") {
+        // Every user has their own.
+        Some(std::env::temp_dir())
     } else {
         std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from)
     }
@@ -190,7 +193,10 @@ impl SpeakerDelay {
 
     #[cfg(not(windows))]
     fn is_alive(&self, process: u32) -> bool {
-        Path::new("/proc").join(process.to_string()).exists()
+        use rustix::process::{Pid, test_kill_process};
+
+        let process = i32::try_from(process).ok().and_then(Pid::from_raw);
+        process.is_some_and(|process| test_kill_process(process).is_ok())
     }
 
     /// Nobody can have a file to themselves that another program holds open.

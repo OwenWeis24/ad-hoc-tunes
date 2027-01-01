@@ -260,6 +260,27 @@ that no process has, which Windows accepts.
 The two clocks of `hold-output` are not aligned: when more than 100 ms wait, the oldest are
 dropped.
 
+## 21. macOS through CoreAudio's process taps
+
+| Option | Why or why not |
+|---|---|
+| `coreaudio` 1.0.0 | Chosen. Safe Rust around the system's own interface, MIT, so no unsafe code of ours. Plays, and records what programs play |
+| `cpal` 0.18.2 | As for Windows: a second way beside the others, and no way to mute what is recorded |
+| A virtual sound driver such as BlackHole | What the null output is on Linux. Needs an installer and administrator rights |
+| ScreenCaptureKit | Also records, but cannot mute the programs, and asks for the permission to see the screen |
+
+A tap records programs before the volume, can leave out one process, and can mute what it
+records. That is what decision 20 found on Windows, so both systems share most of the code. The
+mute ends with the process, which makes this detour the simplest of the three. The price:
+
+- Taps exist from macOS 14.2.
+- The user must permit it, for the terminal app. macOS gives silence and not an error without
+  the permission, so the program has to test for it.
+- The computer's volume does not reach a speaker, as on Windows.
+- An output that also has an input can make macOS ask for the microphone, because the output unit
+  opens the whole device. Opening waits for the answer. It happens before anything is muted
+  for the new output. Our unit already has its input switched off; nothing else was tried.
+
 ## Open: native Spotify playback
 
 librespot's README warns that Spotify no longer gives audio keys to accounts

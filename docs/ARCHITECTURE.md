@@ -15,15 +15,16 @@ One package (library plus a thin binary) and one development tool, `xtask`.
 | `media` | Finding files, tags, decoding from any position | `audio`, `domain` |
 | `pulse` | The connection to PipeWire or PulseAudio that `capture` and `output` share | `audio` |
 | `winaudio` | The same for WASAPI on Windows, shared by `capture`, `output` and `detour`; the only unsafe code | `audio`, `domain` |
-| `capture` | Recording what the computer plays into the ring | `pulse` or `winaudio`, `audio`, `domain` |
-| `output` | Playing on this computer; what is being heard now; the list of outputs | `pulse` or `winaudio`, `audio`, `domain` |
+| `macaudio` | The same for CoreAudio on macOS, with the same functions as `winaudio` | `audio`, `domain` |
+| `capture` | Recording what the computer plays into the ring | `pulse`, `winaudio` or `macaudio`, `audio`, `domain` |
+| `output` | Playing on this computer; what is being heard now; the list of outputs | `pulse`, `winaudio` or `macaudio`, `audio`, `domain` |
 | `cast` | One stream on one Sonos group: start, pause, resume, evidence, clean stop | `sonos`, `stream` |
 | `player` | Runs `control` for local files, on `output` or `cast`: executes its effects, polls, reports | `cast`, `output`, `control`, `media`, `stream`, `audio`, `domain` |
 | `system_stream` | Connects `capture` to `cast`; pause, status, restarts | `capture`, `cast`, `stream`, `audio`, `domain` |
 | `tone_stream` | The network slice behind `stream-tone` | `cast`, `stream`, `test_tone`, `audio`, `domain` |
 | `test_tone` | The end-to-end slice behind `test-tone` | `stream`, `audio`, `domain` |
 | `visual` | The visualizer: `Ear` turns samples into bands, level and beat; 17 scenes draw them on an ASCII `Canvas`; palettes, settings, transitions and the mix | `audio`, `domain` |
-| `detour` | Where the sound of every program goes while the interface is open, and the way back | `pulse` or `winaudio`, `audio`, `domain` |
+| `detour` | Where the sound of every program goes while the interface is open, and the way back | `pulse`, `winaudio` or `macaudio`, `audio`, `domain` |
 | `wallpaper` | The wallpaper: `orbits` (formulas), `settings` (one table), and the layers, light and glow | `visual` |
 | `config` | The settings files, and the delay that `stream-system` tells the visualizer | `visual`, `wallpaper` |
 | `tui` | The full-screen interface: `app` (state and keys), `view` (drawing), `background` (light or dark), `mixer` (volumes), `mod` (threads) | `config`, `detour`, `system_stream`, `visual`, `wallpaper`, `player`, `capture`, `output`, `cast`, `sonos`, `discovery`, `media`, `audio`, `domain` |
@@ -34,11 +35,21 @@ use in `audio`, and rejects any module that has no rule
 (`xtask/src/boundaries.rs`). The check reads text, not parsed Rust, so it stops
 mistakes rather than determined evasion.
 
-## Two systems
+## Three systems
 
 `capture`, `output` and `detour` each hold what is the same everywhere, and a module `system`
-that is `pulse.rs` on Linux or `windows.rs` on Windows, in the folder of the same name. Both
-have the same functions, so no caller asks which system it is. A few lines elsewhere do:
+from the folder of the same name. All have the same functions, so no caller asks which system
+it is:
+
+| | Linux | Windows | macOS |
+|---|---|---|---|
+| `capture` | `pulse.rs` | `mixed.rs` | `mixed.rs` |
+| `output` | `pulse.rs` | `polled.rs` | `polled.rs` |
+| `detour` | `pulse.rs` | `windows.rs` | `macos.rs` |
+
+Windows and macOS also share `detour/passing.rs`, which plays a recording on another output, and
+Linux and macOS share `detour/unix.rs`, for the signals. A few lines elsewhere ask for the system.
+On macOS, only `config` does: the delay file is in the user's temporary folder.
 
 | Where | On Windows |
 |---|---|
@@ -103,6 +114,10 @@ If the service goes away, playback ends with an error.
 
 On Windows, a thread asks every 20 ms how much room the buffer has, and the position is the
 stream's own clock. Windows moves the sound along when the user picks another default output.
+
+macOS works the same way with one difference: it calls into the program for audio, on a thread
+that must never wait. That thread only takes frames from the bounded ring, which the 20 ms
+thread fills. The position is what was taken, minus the latency that the output reports.
 
 ## The interface
 
@@ -183,8 +198,25 @@ the locked file first. A mute that the user made is not noted and stays. It look
 second whether the default output is another one now. Killed, it leaves a note that nobody has
 a claim to, and the next start ends that mute.
 
+**On macOS** a recording of the programs can also mute them, on every output:
+
+```text
+every program -> its own output, unless a recording mutes it
+  recording of the programs, before any volume or mute -> thread of `hold-output` -> chosen output
+                                                       -> system_stream -> Sonos
+```
+
+For the default output, `hold-output` does nothing at all. For another one it holds such a
+recording and plays it there, and for `away` it holds one that nobody reads. The next recording
+starts before the last one ends, so nothing is heard in between. macOS ends a recording with its
+process, so even SIGKILL leaves nothing behind and there is nothing to note.
+
+Without the permission to record, macOS gives silence and no error, but would still mute. So
+before the first recording, `macaudio` plays far too quietly to be heard and records only
+itself. If that is silent, it reports the missing permission and mutes nothing.
+
 What `hold-output` plays is a copy. Its process number is in a file that Windows deletes with
-the process, and every recording leaves that process out.
+the process, and that counts on macOS only while the process has it locked. Every recording leaves that process out.
 
 `Ui::reconcile` compares, for every picture, the speaker that should get the system audio
 (`App::speaker`) with the one that does. The stream runs for as long as a speaker is chosen.
@@ -266,7 +298,8 @@ writes it to the ring. It never waits: what does not fit is dropped and counted.
 of default output, or a service that restarts within 10 seconds, only means a new connection.
 
 On Windows, the thread asks every 10 ms for what all programs have played, on any output. That
-recording is the same at every volume, and goes on with silence when nothing plays.
+recording is the same at every volume, and goes on with silence when nothing plays. macOS offers the same kind of recording, which it
+converts to 48 kHz itself. Its audio thread writes to a ring of 200 ms that is read every 10 ms.
 
 The connection thread takes audio from the ring and holds the delay steady:
 
@@ -314,8 +347,9 @@ together when the interface needs to switch between sources.
 | Silence never hides a broken sound service | `Capture::failure` ends the stream after 10 s |
 | Silence never hides a broken file | at most 2 s in a row for undecodable audio, always counted and reported |
 | A crash inside a decoder ends only that track | `guarded` in `media` |
-| A copy of the sound is never recorded again | `winaudio::Passer`; `tests/windows.rs` |
-| A mute made here does not outlive the program | `detour::Claim`; `tests/windows.rs` |
+| A copy of the sound is never recorded again | `Passer` in `winaudio` and `macaudio`; `tests/windows.rs`, `tests/macos.rs` |
+| A mute made here does not outlive the program | `detour::Claim` on Windows, the system on macOS; `tests/windows.rs`, `tests/macos.rs` |
+| Nothing is muted on macOS without the permission to record | `macaudio::Loopback::listen` checks first |
 | A search never needs a chosen player | `find` takes none; test in `tests/speakers.rs` |
 
 The `control` test tries every sequence of up to five steps from 13 commands
@@ -340,4 +374,5 @@ The order follows the current focus: the terminal first, without a Sonos at hand
 | 4 Command line and interface | done; may still grow: artwork, playlists | `tui`, `visual`, `config`, `detour`, `main`, later `artwork` |
 | 5 Network output, remaining | open | generic UPnP renderers |
 | Windows | done; real speakers open | `winaudio`, `capture`, `output`, `detour` |
+| macOS | done; real speakers open | `macaudio`, `capture`, `output`, `detour` |
 | 6 Spotify | open | `spotify`, isolated so nothing else sees its types |

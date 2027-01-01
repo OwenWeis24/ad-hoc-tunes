@@ -1,14 +1,15 @@
 //! Records what the computer plays. What is the same on every system is here;
-//! `pulse` and `windows` hold what talks to the system's sound service.
+//! `pulse` holds what talks to the sound service of Linux, and `mixed` to those of
+//! Windows and macOS.
 //!
 //! One thread reads the sound into the ring and never waits for the other side:
 //! what does not fit is dropped and counted.
 
-#[cfg(unix)]
+#[cfg(all(unix, not(target_os = "macos")))]
 #[path = "capture/pulse.rs"]
 mod system;
-#[cfg(windows)]
-#[path = "capture/windows.rs"]
+#[cfg(any(windows, target_os = "macos"))]
+#[path = "capture/mixed.rs"]
 mod system;
 
 use std::num::NonZeroUsize;
