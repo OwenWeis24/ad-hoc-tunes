@@ -1,7 +1,9 @@
 /target
 *.wav
 
-# Agent instruction files are never committed to any branch.
-[Aa][Gg][Ee][Nn][Tt].md
-[Aa][Gg][Ee][Nn][Tt][Ss].md
-[Cc][Ll][Aa][Uu][Dd][Ee]*.md
+# Only these documents belong here. Any other stays on the computer it is on.
+*.[Mm][Dd]
+!/README.md
+!/docs/ARCHITECTURE.md
+!/docs/DECISIONS.md
+!/docs/VERIFICATION.md
