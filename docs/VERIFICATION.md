@@ -23,6 +23,27 @@
 | Spotify | not implemented; native playback may be blocked, see DECISIONS.md |
 | Artwork, playlists | not implemented |
 
+## Evidence for checking the speaker's delay while it plays, 2027-01-02
+
+**No real Sonos was used.** The speaker is simulated, in the unit tests of `cast::clock` with
+simulated time. Windows 11 x86_64, and Ubuntu under WSL 2 on the same computer, Rust 1.100.1.
+
+| Check | Result |
+|---|---|
+| `cargo xtask verify` on Windows | PASS, 9 of 10; the dependency audit was NOT_RUN, because `cargo-deny` is not installed. No dependency changed |
+| `cargo test --locked` on Linux | PASS |
+| `tests/macos.rs`, `tests/windows.rs`, real sound services, CI | NOT_RUN; macOS only passed the type check |
+| Steady speaker, 10 simulated minutes | 60 to 200 timed questions, beside about two polls a second |
+| Jumps of -250 to +1500 ms | the new delay is known within 50 ms, 20 s later |
+| Drift of 100 ppm either way for a simulated hour | never off by 50 ms |
+| A tenth of the answers lost and a tenth taking 400 ms | never off by 50 ms |
+| Simulated speaker that falls 400 ms behind | the new delay is told within 12 s |
+| Simulated speaker that no longer tells its position | its stop is still noticed |
+
+Defect found by reading and fixed: when a speaker gave no position while its delay was being
+measured, the same question was repeated without a pause and nothing else was asked, so a speaker
+that stopped was not noticed. The last test in the table fails with the code from before.
+
 ## Evidence for example data, 2027-01-02
 
 Searched in every tracked file: IP and MAC addresses, host names, home folders, emails, keys, and
@@ -295,6 +316,7 @@ rustc 1.100.1.
 |---|---|
 | Real Sonos: system sound: start, delay, stutter, long runs, 48 kHz, pause from the app | only the Director uses real speakers; not tried yet |
 | Real Sonos: seek, position, track changes while playing files | not reported yet |
+| Real Sonos: how evenly it tells its position, and the picture against the sound by eye and ear | needs the Director's speaker |
 | Real Sonos: groups, stereo pairs, interruption, measured start delay | only one successful tone has been reported |
 | Raspberry Pi 4: test suite, timing, CPU, memory | only the test tone has been reported from it. CI builds and tests on ARM64 Ubuntu, which says nothing about its timing, Raspberry Pi OS or real speakers |
 | System sound with real sound hardware and its volume control | CI runners have none |

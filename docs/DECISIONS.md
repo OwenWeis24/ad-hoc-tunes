@@ -192,6 +192,11 @@ The delay of a speaker is measured from its own reports and not with a microphon
 no hardware and no permission. What it cannot see is the time between the report and the ear,
 so there is a correction by hand.
 
+The delay is checked about every 5 seconds while streaming. Measuring it from nothing each time
+would cost five questions and give a slightly different answer each time; asking at the edges of
+the last answer costs two and changes nothing while it is still right. Averaging was not needed:
+each answer gives firm limits, however long it took.
+
 The Mandelbrot dive turns round at a zoom of about 440,000. Further down, the view fills with
 a small copy of the set, which is black, or needs too many steps for every cell.
 

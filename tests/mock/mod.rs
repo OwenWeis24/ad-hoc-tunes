@@ -47,6 +47,8 @@ pub struct State {
     pub volume: i32,
     /// When `Punctual` began to play.
     pub began: Option<Instant>,
+    /// Answers questions about the position, but without one.
+    pub hides_position: bool,
 }
 
 pub struct Mock {
@@ -69,6 +71,7 @@ impl Mock {
             ranges: Vec::new(),
             volume: 20,
             began: None,
+            hides_position: false,
         }));
         let shared = Arc::clone(&state);
         thread::spawn(move || {
@@ -189,6 +192,7 @@ fn answer(mut socket: TcpStream, behaviour: Behaviour, topology: &str, shared: &
             element("NewVolume", &state.volume.to_string())
         }
         "GetMediaInfo" => element("CurrentURI", &state.uri),
+        "GetPositionInfo" if state.hides_position => element("RelTime", "NOT_IMPLEMENTED"),
         "GetPositionInfo" => {
             let received = state.streams.last().map_or(0, Vec::len);
             let seconds = match state.began {

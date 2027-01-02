@@ -163,8 +163,9 @@ audio. It does not use the microphone or alter the sound.
   configurable transition.
 - **Reactivity:** notes, bass, beat and speed-up can be set globally and per scene. The two
   values multiply.
-- **Sonos synchronization:** the picture is delayed by the measured latency of the speaker.
-  *Extra delay* in the settings corrects any remaining offset.
+- **Sonos synchronization:** the picture is delayed by the measured latency of the speaker,
+  which is checked about every 5 seconds while it plays. *Extra delay* in the settings corrects
+  any remaining offset.
 
 `ad-hoc-tunes visualize --list` prints all scenes, palettes and transitions.
 

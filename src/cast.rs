@@ -221,11 +221,13 @@ impl Cast {
             && !self.paused
         {
             self.clock.observe(asked, Instant::now(), position);
+        } else {
+            self.clock.missed(asked);
         }
         position
     }
 
-    /// When asking for the position would help to measure the delay.
+    /// When asking for the position would help to measure the delay or to confirm it.
     pub fn next_probe(&mut self) -> Option<Instant> {
         self.clock.next_probe(Instant::now())
     }

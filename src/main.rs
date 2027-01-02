@@ -102,6 +102,8 @@ const LIVE_CONTROLS: &str = "  p      pause or resume
   q      stop and quit";
 /// The usual rate of PipeWire, Windows and macOS, and one that Sonos accepts.
 const LIVE_RATE: u32 = 48_000;
+/// The delay is shown in tenths of a second.
+const WORTH_SAYING: Duration = Duration::from_millis(100);
 
 const TONE_HZ: f64 = 440.0;
 /// One number for both directions a firewall must allow: search replies (UDP)
@@ -633,6 +635,7 @@ fn play_system(wanted: &str, port: u16, buffer: Duration) -> Outcome {
     let input = typed(parse_live_input, LIVE_CONTROLS);
     // For the visualizer, which may run in another terminal.
     let telling = SpeakerDelay::new().map(Telling);
+    let mut said: Option<Duration> = None;
     Ok(stream_system(&service, target, &input, |notice| {
         use system_stream::Notice;
         if let Some(Telling(telling)) = &telling {
@@ -645,6 +648,13 @@ fn play_system(wanted: &str, port: u16, buffer: Duration) -> Outcome {
                 Notice::Paused | Notice::Stopped(_) => telling.withdraw(),
                 _ => {}
             }
+        }
+        // The visualizer follows every small change; a reader need not.
+        if let Notice::Delay(delay) = notice {
+            if said.is_some_and(|said| said.abs_diff(delay) < WORTH_SAYING) {
+                return;
+            }
+            said = Some(delay);
         }
         show_live(&notice);
     })?)

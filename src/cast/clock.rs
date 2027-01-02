@@ -9,10 +9,16 @@ use std::time::{Duration, Instant};
 const SECOND: Duration = Duration::from_secs(1);
 /// Good enough for the eye.
 const TIGHT: Duration = Duration::from_millis(50);
-/// On a network that is too slow for that, this many questions must do.
+/// On a network that is too slow for that, this many questions in a row must do.
 const MOST_PROBES: u32 = 12;
-/// The clocks of speaker and computer drift apart by this at most between polls.
-const SLIP: Duration = Duration::from_millis(100);
+/// How long a confirmed answer is trusted before both of its ends are checked again.
+const REST: Duration = Duration::from_secs(5);
+/// How far an answer that does not fit moves the limits at first. Each further one
+/// doubles it, up to the last value; beyond that, everything is measured again.
+const SLIP: Duration = Duration::from_millis(20);
+const MOST_SLIP: Duration = Duration::from_millis(160);
+/// The two ends of the window.
+const ENDS: u8 = 2;
 
 /// When the beginning of the resource was heard.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -28,18 +34,42 @@ impl Timeline {
     }
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub(super) struct Clock {
     /// The beginning was between these.
     window: Option<(Instant, Instant)>,
+    /// When to ask next, if that has been decided.
     probe: Option<Instant>,
     probes: u32,
+    /// Ends of the window to confirm before the next rest: the later one first.
+    unchecked: u8,
+    /// No questions before this.
+    rest: Option<Instant>,
+    slip: Duration,
+    /// How long the last answer took.
+    trip: Duration,
+}
+
+impl Default for Clock {
+    fn default() -> Self {
+        Self {
+            window: None,
+            probe: None,
+            probes: 0,
+            unchecked: ENDS,
+            rest: None,
+            slip: SLIP,
+            trip: Duration::ZERO,
+        }
+    }
 }
 
 impl Clock {
     /// `position` is what the speaker said at some time between the other two.
     pub fn observe(&mut self, asked: Instant, answered: Instant, position: Duration) {
-        self.probe = None;
+        let was_settled = self.timeline().is_some_and(|line| line.is_settled());
+        let was_due = self.take_probe(asked);
+        self.trip = answered.saturating_duration_since(asked);
         let earliest = asked.checked_sub(position + SECOND);
         let (Some(from), Some(to)) = (earliest, answered.checked_sub(position)) else {
             // Before the computer was switched on.
@@ -49,15 +79,48 @@ impl Clock {
             let both = (a.max(from), b.min(to));
             (both.0 <= both.1).then_some(both)
         };
-        self.window = match self.window {
-            None => Some((from, to)),
-            Some(old) => meet(old).or_else(|| {
-                // It drifted a little, or it stuttered and all is new.
-                self.probes = 0;
-                let wider = old.0.checked_sub(SLIP).map(|from| (from, old.1 + SLIP));
-                wider.and_then(meet).or(Some((from, to)))
-            }),
+        let Some(old) = self.window else {
+            self.window = Some((from, to));
+            return;
         };
+        if let Some(both) = meet(old) {
+            self.window = Some(both);
+            if was_due && was_settled {
+                self.unchecked -= 1;
+                if self.unchecked == 0 {
+                    self.unchecked = ENDS;
+                    self.rest = Some(answered + REST);
+                    self.slip = SLIP;
+                }
+            }
+            return;
+        }
+        // It drifted a little, or it stuttered and all is new.
+        (self.probes, self.unchecked, self.rest) = (0, ENDS, None);
+        let wider = old.0.checked_sub(self.slip).map(|a| (a, old.1 + self.slip));
+        let near = wider.filter(|_| self.slip <= MOST_SLIP).and_then(meet);
+        self.slip = if near.is_some() { self.slip * 2 } else { SLIP };
+        self.window = near.or(Some((from, to)));
+    }
+
+    /// A question without a useful answer. What is known stays, and the next one
+    /// waits for the next second.
+    pub fn missed(&mut self, asked: Instant) {
+        self.take_probe(asked);
+    }
+
+    /// Whether this question was the planned one, and not that of a poll before it.
+    fn take_probe(&mut self, asked: Instant) -> bool {
+        let was_due = self.probe.take().is_some_and(|probe| asked >= probe);
+        if was_due {
+            self.probes += 1;
+            if self.probes >= MOST_PROBES {
+                // From now on, only now and then.
+                self.probes = MOST_PROBES - 1;
+                self.rest = Some(asked + REST);
+            }
+        }
+        was_due
     }
 
     pub fn timeline(&self) -> Option<Timeline> {
@@ -70,16 +133,21 @@ impl Clock {
         })
     }
 
-    /// When the next question tells the most. `None` if there is no need.
+    /// When the next question tells the most. `None` before the first answer.
     pub fn next_probe(&mut self, now: Instant) -> Option<Instant> {
-        let timeline = self.timeline()?;
-        if timeline.is_settled() || self.probes >= MOST_PROBES {
-            return None;
-        }
         if self.probe.is_none() {
-            let since = now.saturating_duration_since(timeline.zero);
-            self.probe = Some(timeline.zero + SECOND * (since.as_secs() as u32 + 1));
-            self.probes += 1;
+            let (from, to) = self.window?;
+            let line = self.timeline()?;
+            // The middle halves the window. Just outside its ends, every answer is
+            // known beforehand, unless the speaker has moved.
+            let place = match (line.is_settled(), self.unchecked) {
+                (false, _) => line.zero,
+                (true, ENDS) => to,
+                (true, _) => from.checked_sub(self.trip * 2)?,
+            };
+            let after = self.rest.map_or(now, |rest| rest.max(now));
+            let since = after.saturating_duration_since(place);
+            self.probe = Some(place + SECOND * (since.as_secs() as u32 + 1));
         }
         self.probe
     }
@@ -91,62 +159,164 @@ mod tests {
 
     const MS: Duration = Duration::from_millis(1);
 
-    /// Asks like a player does, of a speaker that began `begin` after `start`.
-    fn run(clock: &mut Clock, start: Instant, begin: Duration, from: u32, trip: Duration) -> u32 {
-        let mut now = start + MS * from;
-        let mut asked = 0;
-        for _ in 0..40 {
-            let next = clock.next_probe(now);
-            if next.is_none() && clock.window.is_some() && asked > 0 {
-                break;
+    /// A speaker whose stream began `zero(t)` after the start, asked as `Cast` and
+    /// `stream_system` do. `trip` and `lost` depend on the number of the question.
+    struct Run {
+        start: Instant,
+        clock: Clock,
+        now: Duration,
+        next_poll: Duration,
+        asked: u32,
+        probes: u32,
+    }
+
+    impl Run {
+        fn new() -> Self {
+            Self {
+                // Positions go back to before the start.
+                start: Instant::now() + SECOND * 100,
+                clock: Clock::default(),
+                now: MS * 4210,
+                next_poll: MS * 4210,
+                asked: 0,
+                probes: 0,
             }
-            now = next.unwrap_or(now);
-            // The speaker answers somewhere on the way.
-            let said = (now + trip / 3).duration_since(start + begin).as_secs();
-            clock.observe(now, now + trip, Duration::from_secs(said));
-            now += trip;
-            asked += 1;
         }
-        asked
+
+        /// Asks once.
+        fn step(
+            &mut self,
+            zero: &impl Fn(Duration) -> Duration,
+            trip: &impl Fn(u32) -> Option<Duration>,
+        ) {
+            let probe = self.clock.next_probe(self.start + self.now);
+            let probe = probe.map(|probe| probe.saturating_duration_since(self.start));
+            let probe = probe.filter(|probe| *probe < self.next_poll);
+            let asked = probe.unwrap_or(self.next_poll).max(self.now);
+            self.asked += 1;
+            self.probes += u32::from(probe.is_some());
+            let instant = self.start + asked;
+            match trip(self.asked) {
+                Some(trip) => {
+                    // The speaker answers somewhere on the way.
+                    let said = asked + trip / 3;
+                    let position = Duration::from_secs((said - zero(said)).as_secs());
+                    self.clock.observe(instant, instant + trip, position);
+                    self.now = asked + trip;
+                }
+                None => {
+                    self.clock.missed(instant);
+                    self.now = asked + MS;
+                }
+            }
+            if probe.is_none() {
+                // Not a divider of a second, as with a real poll.
+                self.next_poll = self.now + MS * 513;
+            }
+        }
+
+        fn error(&self, zero: Duration) -> Option<Duration> {
+            let line = self.clock.timeline().filter(Timeline::is_settled)?;
+            Some((line.zero - self.start).abs_diff(zero))
+        }
     }
 
     #[test]
     fn whole_seconds_are_enough_to_find_the_beginning() {
-        let start = Instant::now();
         for begin in [0, 130, 499, 500, 777, 1999] {
             for trip in [2, 15, 40] {
-                let mut clock = Clock::default();
-                let asked = run(&mut clock, start, MS * begin, 4210, MS * trip);
-                let found = clock.timeline().unwrap();
-                assert!(asked <= 9, "{asked} questions");
-                assert!(found.is_settled(), "{found:?}");
-                let truth = start + MS * begin;
-                let error = found.zero.max(truth) - found.zero.min(truth);
-                assert!(error <= found.within, "{error:?} {found:?}");
+                let mut run = Run::new();
+                while run.error(MS * begin).is_none() {
+                    run.step(&|_| MS * begin, &|_| Some(MS * trip));
+                    assert!(run.now < SECOND * 13, "{begin} {trip}");
+                }
+                let within = run.clock.timeline().unwrap().within;
+                assert!(run.error(MS * begin).unwrap() <= within);
             }
         }
     }
 
     #[test]
-    fn a_stutter_is_noticed_and_measured_again() {
-        let start = Instant::now();
-        let mut clock = Clock::default();
-        run(&mut clock, start, MS * 300, 4000, MS * 10);
-        // An answer that fits changes nothing.
-        let before = clock.timeline();
-        clock.observe(start + MS * 9800, start + MS * 9810, Duration::from_secs(9));
-        assert_eq!(clock.timeline(), before);
-        // It stood still for 1.6 seconds.
-        run(&mut clock, start, MS * 1900, 20_000, MS * 10);
-        let found = clock.timeline().unwrap();
-        assert!(found.is_settled());
-        assert!((found.zero - start).abs_diff(MS * 1900) <= found.within);
+    fn it_is_checked_again_and_again_at_a_low_price() {
+        let mut run = Run::new();
+        while run.now < SECOND * 600 {
+            run.step(&|_| MS * 1300, &|n| Some(MS * (4 + n * 7 % 12)));
+        }
+        assert!(run.error(MS * 1300).unwrap() <= MS * 20);
+        // At least every 10 seconds, and much rarer than the polls.
+        assert!((60..=200).contains(&run.probes), "{} probes", run.probes);
     }
 
     #[test]
-    fn a_slow_network_is_not_asked_for_ever() {
-        let mut clock = Clock::default();
-        assert!(run(&mut clock, Instant::now(), MS, 3000, MS * 400) <= MOST_PROBES + 1);
-        assert!(!clock.timeline().unwrap().is_settled());
+    fn a_jump_is_noticed_and_measured_again() {
+        for by in [-250, -100, -60, 60, 100, 250, 600, 1500] {
+            let after = MS * (2300 + by) as u32;
+            let zero = |at| if at < SECOND * 60 { MS * 2300 } else { after };
+            let mut run = Run::new();
+            while run.now < SECOND * 80 {
+                run.step(&zero, &|n| Some(MS * (4 + n * 7 % 12)));
+            }
+            let error = run.error(after);
+            assert!(error.is_some_and(|error| error < TIGHT), "{by}: {error:?}");
+        }
+    }
+
+    #[test]
+    fn slow_drift_is_followed() {
+        // More than the clocks of real devices differ.
+        for faster in [false, true] {
+            let zero = |at: Duration| match faster {
+                true => SECOND * 2 - at / 10_000,
+                false => SECOND * 2 + at / 10_000,
+            };
+            let mut run = Run::new();
+            while run.now < SECOND * 3600 {
+                run.step(&zero, &|n| Some(MS * (4 + n * 7 % 12)));
+                if let Some(error) = run.error(zero(run.now)) {
+                    assert!(error < TIGHT, "{error:?} at {:?}", run.now);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn lost_and_late_answers_change_nothing() {
+        let mut run = Run::new();
+        while run.now < SECOND * 600 {
+            run.step(&|_| MS * 1300, &|n| match n % 10 {
+                3 => None,
+                7 => Some(MS * 400),
+                _ => Some(MS * 10),
+            });
+            if let Some(error) = run.error(MS * 1300) {
+                assert!(error < TIGHT, "{error:?} at {:?}", run.now);
+            }
+        }
+        assert!(run.error(MS * 1300).is_some());
+    }
+
+    #[test]
+    fn a_question_without_an_answer_is_not_repeated_at_once() {
+        let mut run = Run::new();
+        run.step(&|_| MS, &|_| Some(MS * 10));
+        for _ in 0..30 {
+            let now = run.start + run.now;
+            let probe = run.clock.next_probe(now).unwrap();
+            assert!(probe > now);
+            run.clock.missed(probe);
+            run.now = probe - run.start;
+        }
+        // Once the first ones were in vain, it waits longer.
+        assert!(run.now > SECOND * 60, "{:?}", run.now);
+    }
+
+    #[test]
+    fn a_slow_network_is_asked_rarely() {
+        let mut run = Run::new();
+        while run.now < SECOND * 600 {
+            run.step(&|_| MS, &|_| Some(MS * 400));
+        }
+        assert!(!run.clock.timeline().unwrap().is_settled());
+        assert!(run.probes <= 130, "{} probes", run.probes);
     }
 }

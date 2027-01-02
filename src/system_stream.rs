@@ -74,7 +74,7 @@ pub struct Target {
 }
 
 /// A change of the delay that the eye does not notice.
-const SAME_DELAY: Duration = Duration::from_millis(60);
+const SAME_DELAY: Duration = Duration::from_millis(30);
 
 /// Streams until told to quit. Once `input` is closed, a speaker that stops ends it.
 pub fn stream_system(

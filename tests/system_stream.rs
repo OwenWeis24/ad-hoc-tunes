@@ -311,6 +311,44 @@ fn the_delay_of_the_speaker_is_measured() {
 }
 
 #[test]
+fn a_speaker_that_falls_behind_while_playing_is_measured_again() {
+    let (service, speaker) = (Service::start(), speaker(Behaviour::Punctual));
+    let running = run(&service.path, &speaker);
+    let limit = Duration::from_secs(12);
+    let before = running.delays.recv_timeout(limit).unwrap();
+    let more = Duration::from_millis(400);
+    {
+        let mut state = speaker.state.lock().unwrap();
+        state.began = state.began.map(|began| began + more);
+    }
+    let changed = Instant::now();
+    loop {
+        let left = limit.saturating_sub(changed.elapsed());
+        let delay = running.delays.recv_timeout(left).unwrap();
+        if delay.abs_diff(before + more) < Duration::from_millis(120) {
+            break;
+        }
+    }
+    running.input.send(Input::Quit).unwrap();
+    running.result.join().unwrap().unwrap();
+}
+
+#[test]
+fn a_speaker_that_stops_telling_its_position_is_still_watched() {
+    let (service, speaker) = (Service::start(), speaker(Behaviour::Punctual));
+    let running = run(&service.path, &speaker);
+    running.expect("output");
+    running.expect("playing");
+    // The delay is being measured now.
+    thread::sleep(Duration::from_millis(300));
+    speaker.state.lock().unwrap().hides_position = true;
+    thread::sleep(Duration::from_millis(1500));
+    speaker.state.lock().unwrap().transport = "STOPPED";
+    running.expect("stopped");
+    running.quit();
+}
+
+#[test]
 fn pausing_here_or_in_the_app_always_resumes_live() {
     let (service, speaker) = (Service::start(), speaker(Behaviour::Music));
     let running = run(&service.path, &speaker);

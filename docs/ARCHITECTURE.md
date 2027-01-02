@@ -233,8 +233,20 @@ once a second and adds up the keys that arrive in between.
 A Sonos tells its position in whole seconds only. Each answer still limits when the first
 sample was heard to one second, and answers at different moments limit it further. `Clock`
 keeps the limits and asks again exactly when the next second may begin, which halves them each
-time, down to 50 ms or the time an answer takes. An answer outside the limits means that the
-speaker drifted or stuttered, and it measures again.
+time, down to 50 ms either way.
+
+From then on it checks both limits again after every 5 seconds of rest, with one question just
+after the later and one just before the earlier. Both answers are known beforehand unless the
+speaker has moved. An answer outside the limits moves them by 20 ms, and by twice as much for
+each further one; if that is not enough, everything is measured again. The last delay stays in
+use meanwhile, as it does when an answer is lost. A slow answer only says less. A pause,
+buffering or a new stream starts from nothing. `stream_system` asks between its polls, on the
+thread that controls the speaker and never on the one that sends audio.
+
+The interface takes on a new delay by letting the picture run up to 10% faster or slower, and
+at once if it is off by more than 500 ms (`glide`). The visualizer, the wallpaper and the
+spectrum hear the same samples, so this covers all three. *Extra delay* is added after that and
+takes effect at once.
 
 For system audio, `LiveSource` notes when the newest sample was recorded and its place in the stream; `delay`
 says when the speaker reaches that place. The delay goes through a small file in

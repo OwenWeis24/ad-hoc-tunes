@@ -55,6 +55,10 @@ const DEVICE_SILENT: Duration = Duration::from_millis(200);
 /// The longest delay of the device audio, and how often a new one is looked for.
 const DEVICE_MEMORY: Duration = Duration::from_secs(12);
 const DELAY_LOOK: Duration = Duration::from_secs(1);
+/// The picture takes on a new delay by running this part of the time faster or
+/// slower, so that nothing jumps. A larger difference is not worth the wait.
+const GLIDE: f64 = 0.1;
+const GLIDE_MOST: Duration = Duration::from_millis(500);
 /// What the speaker has in hand when the network hesitates.
 const SPEAKER_BUFFER: Duration = Duration::from_millis(500);
 const DEVICE_RETRY: Duration = Duration::from_secs(5);
@@ -174,6 +178,7 @@ pub fn run(setup: Setup) -> io::Result<()> {
         ear: Ear::new(),
         music: (Vec::new(), SampleRate::CD),
         told_delay: SpeakerDelay::new(),
+        measured: None,
         delay: None,
         looked: None,
         device: None,
@@ -230,6 +235,8 @@ struct Ui {
     music: (Vec<Frame>, SampleRate),
     told_delay: Option<SpeakerDelay>,
     /// How far a speaker that gets the device audio is behind.
+    measured: Option<Duration>,
+    /// The same as the picture has it, which follows smoothly.
     delay: Option<Duration>,
     looked: Option<Instant>,
     device: Option<Device>,
@@ -270,6 +277,18 @@ struct Device {
 
 fn count_frames(time: Duration) -> usize {
     (time.as_secs_f64() * f64::from(DEVICE_RATE)) as usize
+}
+
+/// The delay for the next picture, `dt` after the one that had `shown`.
+fn glide(shown: Option<Duration>, goal: Option<Duration>, dt: Duration) -> Option<Duration> {
+    let (Some(shown), Some(goal)) = (shown, goal) else {
+        return goal;
+    };
+    if shown.abs_diff(goal) > GLIDE_MOST {
+        return Some(goal);
+    }
+    let step = dt.mul_f64(GLIDE);
+    Some(goal.clamp(shown.saturating_sub(step), shown + step))
 }
 
 impl Device {
@@ -430,11 +449,12 @@ impl Ui {
         let rate = SampleRate::new(DEVICE_RATE).unwrap_or(SampleRate::CD);
         if app.hears_device() && self.looked.is_none_or(|at| at.elapsed() > DELAY_LOOK) {
             self.looked = Some(Instant::now());
-            self.delay = self.told_delay.as_ref().and_then(SpeakerDelay::current);
+            self.measured = self.told_delay.as_ref().and_then(SpeakerDelay::current);
         }
         if self.stream.is_some() {
-            self.delay = self.stream_delay;
+            self.measured = self.stream_delay;
         }
+        self.delay = glide(self.delay, self.measured, dt);
         app.device_delay = self.delay;
         let settings = &app.show.settings;
         let (frames, rate) = match &mut self.device {
@@ -840,5 +860,29 @@ fn order(count: usize, shuffle: bool, first: usize) -> (Vec<usize>, usize) {
         (shuffled(count, Some(first)), 0)
     } else {
         ((0..count).collect(), first)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_new_delay_is_taken_on_smoothly_unless_it_is_far_away() {
+        const PICTURE: Duration = Duration::from_millis(33);
+        let ms = |ms| Some(Duration::from_millis(ms));
+        assert_eq!(glide(None, ms(1800), PICTURE), ms(1800));
+        assert_eq!(glide(ms(1800), None, PICTURE), None);
+        assert_eq!(glide(ms(1800), ms(2400), PICTURE), ms(2400));
+        for goal in [1700, 1900] {
+            let (mut shown, mut pictures) = (ms(1800), 0);
+            while shown != ms(goal) {
+                let next = glide(shown, ms(goal), PICTURE);
+                assert!(next.unwrap().abs_diff(shown.unwrap()) <= PICTURE / 10);
+                (shown, pictures) = (next, pictures + 1);
+            }
+            // A second for 100 ms.
+            assert!((30..=32).contains(&pictures), "{pictures}");
+        }
     }
 }
