@@ -304,6 +304,123 @@ impl Scene for Sponge {
     }
 }
 
+/// Minimal surfaces, which part space into two mazes that never meet: the gyroid,
+/// Schwarz P and Schwarz D. A ball of each, one after another.
+pub struct Gyroid;
+
+/// How strongly each of the three surfaces is there.
+type Blend = [f32; 3];
+
+/// Zero on the surface, with another sign in each of the two mazes.
+fn minimal<const N: usize>(p: &Points<N>, blend: Blend) -> [f32; N] {
+    let [gyroid, primitive, diamond] = blend;
+    std::array::from_fn(|i| {
+        let [x, y, z] = [p[0][i], p[1][i], p[2][i]];
+        let [sx, sy, sz] = [x, y, z].map(quick::wave);
+        let [cx, cy, cz] = [x, y, z].map(|turn| quick::wave(turn + 0.25));
+        gyroid * (sx * cy + sy * cz + sz * cx)
+            + primitive * (cx + cy + cz)
+            + diamond * 1.4 * (cx * cy * cz - sx * sy * sz)
+    })
+}
+
+impl Scene for Gyroid {
+    fn draw(&mut self, canvas: &mut Canvas, tick: &Tick<'_>) {
+        const BALL: f32 = 1.3;
+        const HIT: f32 = 0.006;
+        /// How many times a surface repeats per unit.
+        const DENSE: f32 = 1.25;
+        const STAY: f64 = 11.0;
+        let sound = tick.sound;
+        let turn = Turn::new(tick.turn(0.29), tick.turn(0.41));
+        let back = |v: V3| {
+            let [x, y, z] =
+                [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]].map(|a| turn.apply(a));
+            [dot(v, x), dot(v, y), dot(v, z)]
+        };
+        let away = 3.75 - 0.2 * sound.beat - 0.15 * sound.bass;
+        let eye = back([0.0, 0.0, -away]);
+        let lamp = back(normal([-0.5, 0.8, -0.7]));
+        // The surface moves through the ball.
+        let slide = tick.turn(0.5) / TAU;
+        let index = tick.turn_of(3, STAY);
+        let part = (((tick.time / STAY).fract() * 4.0 - 3.0).max(0.0)) as f32;
+        let part = part * part * (3.0 - 2.0 * part);
+        let mut blend = [0.0; 3];
+        blend[index] = 1.0 - part;
+        blend[(index + 1) % 3] = part;
+        let thick = 0.22 + 0.16 * sound.bass + 0.1 * sound.beat;
+        let shift = tick.turn(0.3) / TAU;
+        let inside = |p: &Points<MANY>| -> Points<MANY> {
+            std::array::from_fn(|axis| p[axis].map(|part| part * DENSE + slide))
+        };
+        canvas.shade_many(tick.stride, |xs: [f32; MANY], y| {
+            let mut rays = [[0.0; MANY]; 3];
+            let (mut far, mut end) = ([0.0; MANY], [0.0; MANY]);
+            for (i, x) in xs.into_iter().enumerate() {
+                let ray = back(normal([x * 0.45, y * 0.45, 1.0]));
+                for (all, part) in rays.iter_mut().zip(ray) {
+                    all[i] = part;
+                }
+                let closest = -dot(eye, ray);
+                let miss = away * away - closest * closest;
+                if miss < BALL * BALL {
+                    let half = (BALL * BALL - miss).sqrt();
+                    (far[i], end[i]) = (closest - half, closest + half);
+                }
+            }
+            let start = far;
+            let at = |far: &[f32; MANY]| -> Points<MANY> {
+                std::array::from_fn(|axis| {
+                    std::array::from_fn(|i| eye[axis] + rays[axis][i] * far[i])
+                })
+            };
+            let mut gap = [1.0; MANY];
+            let mut value = [0.0; MANY];
+            for _ in 0..44 {
+                if (0..MANY).all(|i| far[i] >= end[i] || gap[i] < HIT) {
+                    break;
+                }
+                let next = minimal(&inside(&at(&far)), blend);
+                for i in 0..MANY {
+                    let goes = far[i] < end[i] && gap[i] >= HIT;
+                    // No steeper than this anywhere, so no step is too long.
+                    let free = (next[i].abs() - thick) / (TAU * DENSE * 1.55);
+                    gap[i] = if goes { free } else { gap[i] };
+                    value[i] = if goes { next[i] } else { value[i] };
+                    far[i] += if goes && free >= HIT { free } else { 0.0 };
+                }
+            }
+            let places = at(&far);
+            std::array::from_fn(|i| {
+                if gap[i] >= HIT || far[i] >= end[i] {
+                    return (0.0, 0.0);
+                }
+                let p: V3 = std::array::from_fn(|axis| places[axis][i]);
+                let middle = dot(p, p).sqrt() / BALL;
+                let note = sound.at(1.0 - middle);
+                // Cut open by the ball: the wall itself shines.
+                if far[i] - start[i] < 2.0 * HIT {
+                    return (0.72 + 0.3 * note, 0.12 + shift);
+                }
+                let beside: Points<FEW> = std::array::from_fn(|axis| {
+                    std::array::from_fn(|n| {
+                        (p[axis] + if n == axis { 0.01 } else { 0.0 }) * DENSE + slide
+                    })
+                });
+                let around = minimal(&beside, blend);
+                let side = value[i].signum();
+                let slope: V3 = std::array::from_fn(|axis| (around[axis] - around[3]) * side);
+                let lit = dot(normal(slope), lamp).max(0.0);
+                let depth = 1.0 - 0.5 * ((far[i] - start[i]) / BALL).min(1.5);
+                let light = (0.14 + 0.62 * lit + 0.4 * note + 0.3 * lit.powi(8)) * depth;
+                // Each maze has its own colour.
+                (light, 0.25 + 0.25 * side + 0.15 * middle + shift)
+            })
+        });
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

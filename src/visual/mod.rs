@@ -11,10 +11,12 @@ mod four;
 mod motion;
 mod neon;
 mod palette;
+mod physics;
 pub(crate) mod quick;
 mod settings;
 mod shapes;
 mod transition;
+mod waves;
 
 use std::collections::hash_map::RandomState;
 use std::f64::consts::TAU;
@@ -72,7 +74,7 @@ pub struct Entry {
 }
 
 /// Every scene, in the order of the mix.
-pub const SCENES: [Entry; 17] = [
+pub const SCENES: [Entry; 25] = [
     Entry {
         name: "donut",
         about: "a torus whose skin is the spectrum",
@@ -157,6 +159,46 @@ pub const SCENES: [Entry; 17] = [
         name: "24-cell",
         about: "the 4D solid that has no 3D relative",
         make: || Box::new(four::Polytope::cell_24()),
+    },
+    Entry {
+        name: "surf",
+        about: "a breaking wave at sunset, and someone who rides it",
+        make: || Box::new(waves::Surf),
+    },
+    Entry {
+        name: "black-hole",
+        about: "light bent around a black hole and its glowing disc",
+        make: || Box::<physics::BlackHole>::default(),
+    },
+    Entry {
+        name: "chladni",
+        about: "sand that draws the sound on a humming plate",
+        make: || Box::<waves::Chladni>::default(),
+    },
+    Entry {
+        name: "galaxies",
+        about: "two galaxies that tear at each other's stars",
+        make: || Box::<physics::Galaxies>::default(),
+    },
+    Entry {
+        name: "ocean",
+        about: "the sea under the moon; low notes raise the swell",
+        make: || Box::<waves::Ocean>::default(),
+    },
+    Entry {
+        name: "pendulums",
+        about: "double pendulums that start alike and end in chaos",
+        make: || Box::<physics::Pendulums>::default(),
+    },
+    Entry {
+        name: "hydrogen",
+        about: "where the electron of an atom may be, orbital by orbital",
+        make: || Box::<physics::Hydrogen>::default(),
+    },
+    Entry {
+        name: "gyroid",
+        about: "minimal surfaces that part space into two mazes",
+        make: || Box::new(fields::Gyroid),
     },
 ];
 

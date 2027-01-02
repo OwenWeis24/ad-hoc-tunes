@@ -92,6 +92,12 @@ impl Canvas {
         self.tall < 2.0
     }
 
+    /// How bright one of thousands of sparks should be. More of them share a
+    /// character than a dot.
+    pub fn dust(&self) -> f32 {
+        if self.is_fine() { 1.0 } else { 0.4 }
+    }
+
     pub fn width(&self) -> usize {
         self.width
     }

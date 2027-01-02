@@ -1480,12 +1480,12 @@ pub mod tests {
     fn scenes_are_added_to_and_removed_from_the_mix() {
         let mut app = app(&FILES);
         press(&mut app, "vx");
-        assert_eq!(app.message(), Some("donut removed from the mix: 16 scenes"));
+        assert_eq!(app.message(), Some("donut removed from the mix: 24 scenes"));
         press(&mut app, "ejj x");
         assert!(app.mode == Mode::Scenes && app.shows_visualizer());
         assert_eq!(
             app.message(),
-            Some("mandelbrot added to the mix: 16 scenes")
+            Some("mandelbrot added to the mix: 24 scenes")
         );
         assert!(app.show.settings.is_on(Knob::InMix, 2));
         press(&mut app, "aa");

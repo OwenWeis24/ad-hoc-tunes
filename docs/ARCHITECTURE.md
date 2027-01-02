@@ -23,7 +23,7 @@ One package (library plus a thin binary) and one development tool, `xtask`.
 | `system_stream` | Connects `capture` to `cast`; pause, status, restarts | `capture`, `cast`, `stream`, `audio`, `domain` |
 | `tone_stream` | The network slice behind `stream-tone` | `cast`, `stream`, `test_tone`, `audio`, `domain` |
 | `test_tone` | The end-to-end slice behind `test-tone` | `stream`, `audio`, `domain` |
-| `visual` | The visualizer: `Ear` turns samples into bands, level and beat; 17 scenes draw them on an ASCII `Canvas`; palettes, settings, transitions and the mix | `audio`, `domain` |
+| `visual` | The visualizer: `Ear` turns samples into bands, level and beat; 25 scenes draw them on an ASCII `Canvas`; palettes, settings, transitions and the mix | `audio`, `domain` |
 | `detour` | Where the sound of every program goes while the interface is open, and the way back | `pulse`, `winaudio` or `macaudio`, `audio`, `domain` |
 | `wallpaper` | The wallpaper: `orbits` (formulas), `settings` (one table), and the layers, light and glow | `visual` |
 | `config` | The settings files, and the delay that `stream-system` tells the visualizer | `visual`, `wallpaper` |
@@ -168,6 +168,22 @@ To add a scene: write a `Scene`, add it to `SCENES`. The tests then draw it at s
 check that it is ASCII, moves, is never nearly empty, never jumps, and obeys every slider.
 `cargo test --release --test scenes -- --ignored` does so for a whole loop. `cargo test --release --lib gallery -- --ignored
 --nocapture` prints it.
+
+The scenes in `waves` and `physics` follow real laws, each simplified where it does not show:
+
+| Scene | Law | Simplified |
+|---|---|---|
+| `surf` | None. The wave is an ellipse, drawn further round where it has broken | All of it |
+| `ocean` | Waves in deep water: speed from length. Ten waves, one for each part of the spectrum | Waves do not act on each other |
+| `chladni` | Nodal lines of a square plate, as sums of two cosine products | The usual approximation, not the exact modes of a free plate; sand drifts to the lines instead of bouncing there |
+| `black-hole` | Light in Schwarzschild's space: `u'' = 3u^2 - u`; Doppler and gravity change the brightness | The eye is infinitely far away; the stars use a formula for a thin lens; colours are not physical |
+| `galaxies` | Restricted three-body problem: stars feel two cores on a Kepler orbit | Stars do not act on each other; they fade after 7 to 19 s and are born again |
+| `pendulums` | Double pendulum by Runge-Kutta, with its energy held constant | Pulled together again every 16 s |
+| `hydrogen` | Real orbitals, sampled by a Metropolis walk; two at once beat against each other | The beat has one speed for all pairs |
+
+`BlackHole` follows 512 rays once, when the scene begins, so a picture only looks them up: by
+symmetry, a ray depends on nothing but the distance at which it passes the hole. `Hydrogen` scales
+its orbitals at the same moment. Everything else is worked out for every picture.
 
 ### The output in the middle
 

@@ -138,12 +138,14 @@ stream's delay.
 
 ## Visualizer
 
-The visualizer draws 17 scenes from the playing track or, when none is playing, from system
+The visualizer draws 25 scenes from the playing track or, when none is playing, from system
 audio. It does not use the microphone or alter the sound.
 
 | Category | Scenes |
 |---|---|
-| 3D surfaces | `donut`, `knot`, `klein`, `sponge` |
+| Water | `surf`, `ocean` |
+| Physics | `black-hole`, `galaxies`, `pendulums`, `hydrogen`, `chladni` |
+| 3D surfaces | `donut`, `knot`, `klein`, `sponge`, `gyroid` |
 | 4D geometry | `tesseract`, `24-cell`, `600-cell`, `hopf` |
 | Fractals and chaos | `mandelbrot`, `julia`, `attractor` |
 | Signal | `ridges`, `scope` |

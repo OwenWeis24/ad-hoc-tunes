@@ -9,7 +9,7 @@
 | Local files: MP3, FLAC, WAV, Ogg Vorbis, Opus, AAC-LC, ALAC | implemented, verified on encoded files of a known signal |
 | Files on this computer; pause, skip, seek, volume, change of output | implemented, verified through real PipeWire and PulseAudio services with outputs that have no hardware; not yet heard |
 | Terminal interface with spectrum | implemented, verified by drawing into memory and by hand in a terminal (tmux) |
-| Visualizer: 17 scenes, music or system audio | implemented, verified by drawing into memory and by hand with sound from another program through real PulseAudio and PipeWire services |
+| Visualizer: 25 scenes, music or system audio | implemented, verified by drawing into memory and by hand with sound from another program through real PulseAudio and PipeWire services |
 | Wallpaper: 6 looks and random ones, a mix, 51 settings | implemented, verified by drawing into memory, as pictures, and by hand in a terminal with sound from another program |
 | Windows 11: everything above and system sound | implemented, verified on one computer with real outputs, and with a simulated speaker; see below |
 | macOS: everything above and system sound | implemented, verified on one computer with real outputs, and with a simulated speaker; see below |
@@ -22,6 +22,43 @@
 | Generic UPnP renderers, gapless `play --on <speaker>` | not implemented |
 | Spotify | not implemented; native playback may be blocked, see DECISIONS.md |
 | Artwork, playlists | not implemented |
+
+## Evidence for the scenes of water and physics, 2027-01-02
+
+Linux x86_64 container with 4 cores, Rust 1.100.1. Made-up music; **no real music, and no Raspberry
+Pi, Windows or Mac was used.** Every new scene was looked at as pictures in `ascii` and `dots`.
+
+| Check | Result |
+|---|---|
+| `cargo xtask verify` | PASS, 9 of 10; the dependency audit was NOT_RUN, because `cargo-deny` is not installed. No dependency changed |
+| `cargo test --release --test scenes ten_minutes -- --ignored` | PASS for all 25 scenes, with music and in silence |
+| Light that passes a black hole | falls in below 5.196 masses, and beyond 15 is turned aside as the first two terms of the series say, within 12% |
+| Double pendulum, 16 s | keeps its energy within 2%; a difference of 0.0006 in the start grows beyond 1 |
+| Electron in 3d z squared | mean squared cosine within 0.03 of the exact 11/21 |
+| Slopes of the plate and the sea, speeds of both cores | fit the change of height and place |
+| Sand | lies at less than 0.3 times the swing of evenly spread sand |
+
+Time for one picture of 120x40 characters, each scene alone, mean of 300 pictures or more. The
+limits after which a scene becomes coarser are 20 ms in `ascii` and 8 ms in `dots`.
+
+| Scene | `ascii` | `dots` |
+|---|---|---|
+| `surf` | 1.1 ms | 5.0 ms |
+| `ocean` | 1.3 ms | 4.4 ms |
+| `black-hole` | 0.4 ms | 3.8 ms |
+| `chladni` | 1.0 ms | 1.5 ms |
+| `galaxies` | 0.2 ms | 0.5 ms |
+| `pendulums` | 0.1 ms | 0.5 ms |
+| `hydrogen` | 0.4 ms | 0.8 ms |
+| `gyroid` | 0.4 ms | 2.9 ms |
+| `donut`, for comparison | 0.5 ms | 2.1 ms |
+| `sponge`, for comparison | 0.6 ms | 4.4 ms |
+
+The first picture of `chladni` and `hydrogen` takes 7 to 11 ms, because the sand and the cloud are
+brought into shape before they are shown.
+
+Defect found by the long run and fixed: the plate of `chladni` slowly turned until it was seen from
+its edge, and the window was then almost empty.
 
 ## Evidence for checking the speaker's delay while it plays, 2027-01-02
 

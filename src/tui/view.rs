@@ -1080,7 +1080,7 @@ mod tests {
         let sound = crate::visual::Sound::default();
         app.show.advance(Duration::from_millis(33), &sound, 100, 30);
         let text = screen(&app, 100, 30);
-        assert!(text.contains("donut 1/17"), "{text}");
+        assert!(text.contains("donut 1/25"), "{text}");
         assert!(text.contains("System audio: speakers"), "{text}");
         press(&mut app, "i");
         let text = screen(&app, 100, 30);

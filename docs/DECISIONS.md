@@ -200,6 +200,12 @@ each answer gives firm limits, however long it took.
 The Mandelbrot dive turns round at a zoom of about 440,000. Further down, the view fills with
 a small copy of the set, which is black, or needs too many steps for every cell.
 
+The scenes that follow a law of physics calculate it instead of imitating how it looks. That was
+not more code than an imitation, and it gives tests something to check: the bending of light, the
+energy of a pendulum, the shape of an orbital. A breaking wave is the exception. Simulating one
+takes a fluid solver, which is far too slow here, so `surf` is a drawn shape. New scenes stand at
+the end of the list, so that the order people know stays as it is.
+
 ## 17. The computer plays into `ad-hoc-tunes`, which passes it on
 
 Recording the normal output would leave the computer playing along, a second or two ahead of
