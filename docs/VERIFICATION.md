@@ -23,6 +23,19 @@
 | Spotify | not implemented; native playback may be blocked, see DECISIONS.md |
 | Artwork, playlists | not implemented |
 
+## Evidence for example data, 2027-01-02
+
+Searched in every tracked file: IP and MAC addresses, host names, home folders, emails, keys, and
+speaker names and ids. The only fixed network address in the program is the SSDP multicast address
+239.255.255.250, which the protocol defines. Tests use loopback and the addresses reserved for
+documentation (192.0.2.0/24, 198.51.100.0/24). Examples and tests use invented room names.
+
+`cargo xtask verify --strict` on Linux x86_64, Rust 1.100.1: PASS, all 10 checks. The ignored tests
+that need real sound services were NOT_RUN, and CI has not run this change.
+
+The history was rewritten on this day to apply the same rules to earlier revisions. The revisions
+named below have their new ids; the CI runs linked beside them show the ids from before.
+
 ## Evidence for macOS, 2027-01-01
 
 MacBook Air, Apple silicon, macOS 26.6.2, Rust 1.100.1. Output: the built-in speakers, and a second
@@ -48,12 +61,13 @@ cargo test --test macos -- --ignored --nocapture --test-threads 1   # changes vo
 | Without the permission | says what to allow; nothing is muted |
 | Load at 160x50, `balanced`: silent main page, main page, `donut`, wallpaper, `knot` in dots | 3, 6, 14, 10, 14% of one core |
 
-A virtual output with an input, installed by another program, made macOS ask for the microphone. `hold-output`
-waited for the answer and did not react to SIGTERM meanwhile. The cause is in DECISIONS.md, 21.
+A virtual output with an input, installed by another program, made macOS ask for the microphone.
+`hold-output` waited for the answer and did not react to SIGTERM meanwhile. The cause is in
+DECISIONS.md, 21.
 
 Defect found by these checks and fixed: the delay file never counted on macOS, which has no `/proc`.
 
-CI of revision `c0a2903`, [run 53208936698](https://github.com/OwenWeis24/ad-hoc-tunes/actions/runs/53208936698):
+CI of revision `639d937`, [run 53208936698](https://github.com/OwenWeis24/ad-hoc-tunes/actions/runs/53208936698):
 PASS on Linux, with its real sound services, and on Windows. FAIL on macOS 26 in one of the tests
 in `tests/player.rs`, which expected the simulated speaker to reach second 2 within half a second. That machine
 was slower. The test now waits until the player reports second 2; its checks are the same.
@@ -87,7 +101,7 @@ cargo test --test windows -- --ignored --nocapture --test-threads 1   # mutes ou
 | Load of `knot` in dots, `quality` | 13% of one core |
 | Load of the silent main page | 4% of one core, before the change of the wait |
 
-CI afterwards, revision `55f7a6e`,
+CI afterwards, revision `7a2798e`,
 [run 53205216791](https://github.com/OwenWeis24/ad-hoc-tunes/actions/runs/53205216791): PASS on
 Windows Server 2025 without sound, and on Ubuntu 24.04 on x86_64 and ARM64. The real PipeWire and
 PulseAudio tests also pass there, so the split for Windows changed nothing on Linux.
@@ -205,7 +219,7 @@ Sonos pauses, resumes or reports its position.
 | Check | Result |
 |---|---|
 | Tests, macOS | PASS, 68 of 68 (66 in the package, 2 in `xtask`); `cargo xtask verify --strict` passes all 7 checks |
-| CI on native x86_64 and ARM64 Ubuntu runners | PASS, all 7 checks on both, revision `3b85787`, [run 52060920483](https://github.com/OwenWeis24/ad-hoc-tunes/actions/runs/52060920483) |
+| CI on native x86_64 and ARM64 Ubuntu runners | PASS, all 7 checks on both, revision `b7cc9e1`, [run 52060920483](https://github.com/OwenWeis24/ad-hoc-tunes/actions/runs/52060920483) |
 | Decoded audio against the original signal, 8 files | PASS: aligned to the frame; FLAC and ALAC within 16-bit rounding |
 | Reading from 4 positions against reading from the start | PASS: identical, Opus within 16-bit rounding |
 | Received stream against the file, across pause, reconnect and seek | PASS: byte for byte |
@@ -270,7 +284,7 @@ rustc 1.100.1.
 | `cargo xtask verify --strict` | PASS, all 7 checks |
 | Tests, x86_64 | PASS, 19 of 19 (17 in the package, 2 in `xtask`) |
 | Package tests, ARM64 under QEMU 8.2.2 | PASS, 17 of 17 |
-| CI on native x86_64 and ARM64 runners, revision `114ebb4` | PASS, [run 52046344885](https://github.com/OwenWeis24/ad-hoc-tunes/actions/runs/52046344885) |
+| CI on native x86_64 and ARM64 runners, revision `00ebc78` | PASS, [run 52046344885](https://github.com/OwenWeis24/ad-hoc-tunes/actions/runs/52046344885) |
 | State-machine exploration | PASS, 122,453 histories |
 | Mutation: remove the stale-session check | the exploration test fails, as it should |
 | Release binary size, x86_64 | 352,096 bytes stripped; 4,576,000 with line tables |
